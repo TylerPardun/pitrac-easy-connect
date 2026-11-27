@@ -284,3 +284,14 @@ def test_the_network_list_puts_known_networks_first():
     assert "(b.inUse?1:0)-(a.inUse?1:0)" in rows
     # With nothing known, no headings — a first-run list is all strangers.
     assert "if(!known.length) return rest.map(netRow).join" in rows
+
+
+def test_being_connected_clears_a_search_that_found_nothing():
+    """Seen after an update: the app searched while the Pi was restarting,
+    found nothing, then connected -- and "No PiTrac was found" stayed under
+    "connected now", because only a later search could clear it."""
+
+    render = COMPANION.split("function render(data){", 1)[1].split("\nfunction ", 1)[0]
+    clear = render.split('data.link && data.link.connected && !busy && !asking() && $("err").dataset.from==="search"', 1)
+    assert len(clear) == 2, "render does not clear a stale search error once connected"
+    assert clear[1].lstrip(") \n").startswith("showError(null)")

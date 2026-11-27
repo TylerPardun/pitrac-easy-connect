@@ -1093,6 +1093,12 @@ function render(data){
     // is what removes them.
     showError(null);
   }
+  // Connected is proof PiTrac was found. A "No PiTrac was found" left by a
+  // search that ran while it was away -- restarting into an update, say --
+  // was only ever cleared by a later search, and none runs once connected, so
+  // it sat under "PiTrac EYEZ · connected now" for good.
+  if(data.link && data.link.connected && !busy && !asking() && $("err").dataset.from==="search")
+    showError(null);
   const pairingHost=guiding || !(data.link && data.link.connected) ? $("askBox").parentElement : $("adv").querySelector(".advbody");
   if($("knownPis").parentElement!==pairingHost) pairingHost.appendChild($("knownPis"));
   if(!data.link || !data.link.connected) cameraDevice=null;
