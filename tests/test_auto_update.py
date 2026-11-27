@@ -20,6 +20,9 @@ NEWER = "0.10.6"
 class Link:
     connected = True
     outdated_enclosure = None
+    last_error = None
+    host = "10.0.0.9"
+    device = {"deviceId": "E87DEYEZ", "displayName": "PiTrac EYEZ"}
 
     def status(self):
         return {"connected": self.connected}
@@ -160,3 +163,26 @@ def test_the_app_installs_by_itself_only_when_asked_to(tmp_path, monkeypatch):
     finally:
         quiet.close()
         on.close()
+
+
+def test_a_failed_update_gives_the_button_back(app):
+    app._install_when_ready = True
+    app._fail_desktop_update(DesktopUpdateState.DOWNLOAD_FAILED, "the download did not finish")
+    assert app._desktop_update_payload()["installWhenReady"] is False
+
+
+def test_an_enclosure_that_has_gone_is_not_shown_as_current(app):
+    """Its shot images, Wi-Fi and camera checks read as current after the link
+    dropped, and after switching to another enclosure."""
+
+    app._pi_status = {"version": "0.10.6", "dashboardUrl": "http://10.0.0.99:8080",
+                      "images": [{"name": "old.png"}]}
+    link = Link()
+    link.connected = False
+    app._link = link
+    assert app.status()["enclosure"] == {}
+    assert "10.0.0.99" not in app._dashboard_url(), "an old report's dashboard was offered"
+    link.connected = True
+    assert app.status()["enclosure"]["version"] == "0.10.6"
+    app.disconnect()
+    assert app._pi_status == {}

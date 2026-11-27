@@ -30,6 +30,12 @@ from ..common.errors import (
 )
 
 RECONNECT_SECONDS = 3.0
+#: How long the enclosure may say nothing before the link is taken to be dead.
+#: It pings every second when idle, so silence means it has gone -- switched
+#: off, say, which closes nothing. Without this the app went on showing an
+#: enclosure that had restarted as "connected now", with its old checks, until
+#: something was sent to it.
+SILENCE_SECONDS = 10.0
 CONNECT_TIMEOUT = 5.0
 HANDSHAKE_TIMEOUT = 10.0
 
@@ -83,6 +89,7 @@ class CompanionLinkClient:
         self.on_state = on_state
         self.on_enclosure_status = on_enclosure_status
         self.reconnect_seconds = reconnect_seconds
+        self.silence_seconds = SILENCE_SECONDS
         self._more_hosts = more_hosts
         self._hosts = list(dict.fromkeys([host, *(fallback_hosts or [])]))
 
@@ -290,11 +297,20 @@ class CompanionLinkClient:
         return secured
 
     def _pump(self, stream: link.FrameStream) -> None:
+        last_heard = time.monotonic()
         while not self._stop.is_set():
             try:
                 frame = stream.receive(timeout=1.0)
             except TimeoutError:
+                with self._lock:
+                    # A command can keep the enclosure busy -- and quiet --
+                    # for longer (downloading an update); its own timeout
+                    # covers that, so silence only counts with none waiting.
+                    waiting = bool(self._pending_commands)
+                if not waiting and time.monotonic() - last_heard > self.silence_seconds:
+                    raise link.LinkError("PiTrac stopped answering")
                 continue
+            last_heard = time.monotonic()
             kind = frame.get("type")
 
             if kind == "shot":

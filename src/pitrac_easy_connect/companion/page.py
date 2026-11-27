@@ -599,11 +599,22 @@ function showError(error, deviceId, source){
   }
 }
 
+let noteTimer=null, wasLinked=false;
+function clearNote(after){
+  clearTimeout(noteTimer);
+  if(after) noteTimer=setTimeout(()=>{ $("note").innerHTML=""; }, after);
+  else $("note").innerHTML="";
+}
+
 async function run(button, work){
   if(busy) return; busy=true;
   const label=button?button.textContent:null;
   if(button){button.disabled=true;button.textContent="Working…";}
   showError(null);
+  // A note says what the last action did. It used to stay until another
+  // action happened to write one, so "accepting one more computer for five
+  // minutes" was still there an hour later.
+  clearNote();
   try{ await work(); }
   catch(error){ showError(error); }
   finally{ busy=false; if(button){button.disabled=false;button.textContent=label;} await refresh(); }
@@ -1004,7 +1015,9 @@ function linkView(data){
       ". This app is "+old.targetVersion+", and that version is too old to work with it or to update itself.",
     why:"Reinstall it once from the Easy-Connect kit, as READ ME FIRST describes. Its Wi-Fi, "+
       "pairings and calibration are kept, and from then on it updates itself.",
-    actions:[]};
+    // Without this the message outlived the reinstall it asked for: the link
+    // stops on a version it cannot talk to, and nothing looked again.
+    actions:[{label:"Check again", id:"find", primary:true}]};
   const error=data.link&&data.link.lastError;
   if(error && ELSEWHERE_CODES.includes(error.code)){
     const moved=error.code===ELSEWHERE_CODES[1];
@@ -1012,7 +1025,10 @@ function linkView(data){
       dot:"", head:moved?"PiTrac moved to another computer":"PiTrac is connected to another computer",
       sub:"PiTrac talks to one computer at a time and remembers the others.",
       why:"Connect here to move it to this computer. The other computer stays paired and can take it back the same way.",
-      actions:[{label:"Connect here", id:"connectHere", primary:true}]};
+      // "Check again" connects without taking PiTrac over, so it finds out
+      // whether the other computer is still there rather than assuming it.
+      actions:[{label:"Connect here", id:"connectHere", primary:true},
+               {label:"Check again", id:"find", primary:false}]};
   }
   return null;
 }
@@ -1145,6 +1161,10 @@ function render(data){
   $("adv").classList.toggle("hidden", guiding || !data.pairedEnclosures.length);
   // The other tabs only mean anything once there is an enclosure to show.
   const linkedNow=!!(data.link && data.link.connected);
+  // A note about the enclosure (shutting down, restarted) belongs to before
+  // it went away. When the link comes back, it is out of date.
+  if(linkedNow && !wasLinked) clearNote();
+  wasLinked=linkedNow;
   // Once setup is done the tabs stay, whether or not PiTrac is connected now.
   // Hiding them on a dropped link strands whoever was reading their numbers.
   // The guide used to hide the tabs for the whole of setup, so that a first
@@ -1465,7 +1485,7 @@ async function findDevices(){
         }
       });
     }));
-  }catch(error){ showError(error); host.classList.add("hidden"); }
+  }catch(error){ showError(error, "", "search"); host.classList.add("hidden"); }
   finally{ searchInFlight=false; }
 }
 
@@ -1570,6 +1590,7 @@ $("pairAnotherComputer").addEventListener("click",e=>run(e.target, async()=>{
   // already proves this copy of Easy-Connect holds a trusted pairing.
   await api("/api/enclosure",{command:"openPairing"});
   $("note").innerHTML='<div class="note good">PiTrac will accept one more computer for the next five minutes.</div>';
+  clearNote(5*60*1000);
 }));
 $("shutdown").addEventListener("click",e=>run(e.target, async()=>{
   if(!confirm("Shut PiTrac down safely?\n\nWait for the green light on the Raspberry Pi to stop blinking before unplugging it.")) return;

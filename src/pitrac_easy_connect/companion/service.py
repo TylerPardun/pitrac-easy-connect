@@ -1085,6 +1085,8 @@ class CompanionService:
         with self._lock:
             client, self._link = self._link, None
             self._was_linked = False
+            # Another enclosure, or none: what the last one said is not news.
+            self._pi_status = {}
         if client is not None:
             client.stop()
 
@@ -1704,9 +1706,12 @@ class CompanionService:
     def status(self) -> Dict[str, Any]:
         client = self._link
         state = self.state()
+        linked = bool(client and client.connected)
         with self._lock:
             delivered, lost, last_shot = self._shots_delivered, self._shots_lost, self._last_shot_at
-            pi_status = dict(self._pi_status)
+            # Only while linked: the last report from an enclosure that has
+            # gone -- its shot images, Wi-Fi, cameras -- read as current.
+            pi_status = dict(self._pi_status) if linked else {}
         chain = self.chain()
         blocking = next((step for step in chain if step["blocking"]), None)
 
@@ -2004,6 +2009,9 @@ class CompanionService:
                 return
             self._desktop_update_state = state
             self._desktop_update_detail = detail
+            # The press it was waiting on has had its answer. Left set, the
+            # button stayed a disabled "Getting it ready…" with no reason.
+            self._install_when_ready = False
 
     def _download_desktop_update_worker(self, operation: int) -> None:
         transaction_root = None
@@ -2535,6 +2543,11 @@ class CompanionService:
                 with self._lock:
                     self._install_when_ready = False
                 return
+        # Waited long enough. Give the button back rather than leave it a
+        # disabled "Getting it ready…"; once the download is ready, a press
+        # installs at once.
+        with self._lock:
+            self._install_when_ready = False
 
     def auto_update_step(self, now: Optional[float] = None) -> str:
         """Take the next step of an update, if one is due. Returns what it did.
@@ -2588,8 +2601,12 @@ class CompanionService:
 
         from ..pi.pitrac import dashboard_url
 
+        client = self._link
         with self._lock:
-            reported = (self._pi_status or {}).get("dashboardUrl")
+            reported = (
+                (self._pi_status or {}).get("dashboardUrl")
+                if client is not None and client.connected else ""
+            )
         if reported:
             return reported
         client = self._link

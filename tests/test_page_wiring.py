@@ -295,3 +295,29 @@ def test_being_connected_clears_a_search_that_found_nothing():
     clear = render.split('data.link && data.link.connected && !busy && !asking() && $("err").dataset.from==="search"', 1)
     assert len(clear) == 2, "render does not clear a stale search error once connected"
     assert clear[1].lstrip(") \n").startswith("showError(null)")
+
+
+# --- Stale state: things said once that stopped being true -------------------
+
+
+def test_a_note_lasts_only_as_long_as_it_is_true():
+    run = COMPANION.split("async function run(button, work){", 1)[1].split("\n}", 1)[0]
+    assert "clearNote()" in run, "a new action leaves the last action's note up"
+    pairing = COMPANION.split('$("pairAnotherComputer").addEventListener', 1)[1].split("}));", 1)[0]
+    assert "clearNote(5*60*1000)" in pairing, "the five-minute pairing note never expires"
+    render = COMPANION.split("function render(data){", 1)[1].split("\nfunction ", 1)[0]
+    assert "if(linkedNow && !wasLinked) clearNote();" in render, \
+        "'Shutting down... safe to unplug' outlives the enclosure coming back"
+
+
+def test_a_failed_search_is_tagged_as_a_search():
+    finder = COMPANION.split("async function findDevices()", 1)[1].split("\nfunction ", 1)[0]
+    assert 'showError(error, "", "search")' in finder
+
+
+def test_dead_end_banners_offer_a_way_to_look_again():
+    view = COMPANION.split("function linkView(data){", 1)[1].split("\nfunction present(", 1)[0]
+    reinstall = view.split('head:"PiTrac needs a one-time reinstall"', 1)[1].split("};", 1)[0]
+    assert 'id:"find"' in reinstall, "after the reinstall, nothing ever looks again"
+    elsewhere = view.split("PiTrac is connected to another computer", 1)[1].split("};", 1)[0]
+    assert 'id:"find"' in elsewhere and 'id:"connectHere"' in elsewhere
