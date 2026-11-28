@@ -17,7 +17,7 @@ includes PiTrac's dashboard, shot history, and a practice range.
 
 A short guide walks you through the first setup. If you move the enclosure to another home, you only need to choose the new Wi-Fi network. You do not need to reconfigure PiTrac.
 
-- **Version:** 0.10.7
+- **Version:** 0.10.8
 - **License:** [MIT](LICENSE)
 
 ![The practice range](media/range.png)
@@ -162,9 +162,9 @@ On the Pi:
 
 ```bash
 cd ~
-curl -L -o easy-connect.tar.gz https://github.com/TylerPardun/pitrac-easy-connect/archive/refs/tags/v0.10.7.tar.gz
+curl -L -o easy-connect.tar.gz https://github.com/TylerPardun/pitrac-easy-connect/archive/refs/tags/v0.10.8.tar.gz
 tar -xzf easy-connect.tar.gz
-cd pitrac-easy-connect-0.10.7
+cd pitrac-easy-connect-0.10.8
 sudo bash packaging/pi/install.sh
 ```
 
@@ -267,7 +267,9 @@ changes:
    size does not matter, only that it is flat.
    Take the infrared filter off camera 2 for this step.
 3. **Ball position**, each camera, with PiTrac's calibration rig and the filter
-   back on camera 2.
+   back on camera 2. **Check the ball** first: it says whether PiTrac sees the
+   ball and how far away. Camera 2 sees the ball only by the strobe's light, so
+   it needs the strobe calibrated; camera 1 does not.
 
 ---
 
