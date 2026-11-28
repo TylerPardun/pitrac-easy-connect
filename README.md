@@ -17,7 +17,7 @@ includes PiTrac's dashboard, shot history, and a practice range.
 
 A short guide walks you through the first setup. If you move the enclosure to another home, you only need to choose the new Wi-Fi network. You do not need to reconfigure PiTrac.
 
-- **Version:** 0.10.6
+- **Version:** 0.10.7
 - **License:** [MIT](LICENSE)
 
 ![The practice range](media/range.png)
@@ -39,6 +39,7 @@ A short guide walks you through the first setup. If you move the enclosure to an
 | **OpenGolfSim** | Plays its range and courses on macOS and Windows. It is free and separate: choose **Developer API** as its launch monitor. Each shot shows whether it was played, and where the simulator says it went |
 | **GSPro** | Sends each measured shot to GSPro, which runs on Windows. PiTrac is pointed at Easy-Connect once, when the enclosure is set up, and never again — so a new router, a new address, or a move to another house does not break shot delivery. A **Play mode** page shows which is selected, whether GSPro is answering, and the steps to get it listening |
 | **Setup and system checks** | A short guide handles the first setup. The app also checks that the cameras, calibration, software, storage, and other essentials are ready, then explains anything that needs attention |
+| **Cameras and calibration** | See either camera live, at the exposure PiTrac measures with, with a sharpness meter for focusing each lens. PiTrac's calibration runs from the same page in its order -- strobe, lens, ball position -- with what each step needs and how far it has got. A strobe is only called calibrated when its LEDs draw the current they should |
 | **Shot history and practice range** | Every shot is saved with the club it was hit with, including shots played through GSPro. Averages build up with or without a simulator. Recent shot images PiTrac has saved are shown separately |
 | **Updates** | The app checks for new versions itself and offers **Update now** on its first page. After it restarts it brings the enclosure to the same version by itself, and the enclosure puts the previous version back if a new one does not start |
 | **Dashboard and settings** | Includes PiTrac's dashboard and tools to back up, restore, or reset the enclosure for a new owner |
@@ -146,9 +147,10 @@ sudo ./build.sh dev
 ```
 
 This builds and installs PiTrac, its camera tools and its dashboard, and takes a
-while. Then follow PiTrac's build guide to **calibrate the strobe and the
-cameras**; PiTrac will not take pictures until the strobe is calibrated. Its
-dashboard is at `http://<hostname>.local:8080`.
+while. Calibrating comes later, from the app's **Cameras** page once it is
+connected (see [Install the desktop app](#install-the-desktop-app)); PiTrac will
+not take pictures until the strobe is calibrated. PiTrac's own dashboard is at
+`http://<hostname>.local:8080`.
 
 A newer PiTrac may work: Easy-Connect checks what PiTrac answers and says
 plainly when it cannot use it. Avoid PiTrac's own update button, which can move
@@ -160,9 +162,9 @@ On the Pi:
 
 ```bash
 cd ~
-curl -L -o easy-connect.tar.gz https://github.com/TylerPardun/pitrac-easy-connect/archive/refs/tags/v0.10.6.tar.gz
+curl -L -o easy-connect.tar.gz https://github.com/TylerPardun/pitrac-easy-connect/archive/refs/tags/v0.10.7.tar.gz
 tar -xzf easy-connect.tar.gz
-cd pitrac-easy-connect-0.10.6
+cd pitrac-easy-connect-0.10.7
 sudo bash packaging/pi/install.sh
 ```
 
@@ -193,7 +195,8 @@ If `ssh` refuses to connect after a card was rewritten, run
 |---|---|
 | **No cameras available!** or *0 of 2 cameras detected* | Switch off, turn the cable over at the camera end, switch on. The app's camera check names the cause it finds |
 | *PiTrac does not offer /api/sims* | PiTrac is older than the tested revision; repeat step 3 |
-| PiTrac's camera test says the strobe needs calibrating | Calibrate the strobe in PiTrac's dashboard first |
+| PiTrac's camera test says the strobe needs calibrating | Calibrate the strobe on the app's **Cameras** page first |
+| The strobe shows **LEDs not powered** | The LEDs drew far less than their 10 A. Check the LED power supply is on and wired to the V3 board, and the LED array is plugged in, then calibrate again |
 | The app says **PiTrac needs a one-time reinstall** | Run step 4 again; settings and pairings are kept |
 | The app cannot find the enclosure | Check it has power; give it two minutes; on a new network it makes its own Wi-Fi, named on the owner card |
 
@@ -249,6 +252,22 @@ Home shows connection status and offers the next action. Use **Practice range** 
 **Shot history** to review a session, and **Play mode** to choose a simulator. The
 **›_** button in the upper right opens the developer console. **Alt+Shift+D** (Option+Shift+D
 on Mac) also opens it. Connection details, recent errors, camera checks and raw shots are there.
+
+**Cameras and calibration.** The **Cameras** page shows either camera live, with
+sharpness and brightness readings for focusing a lens: turn it until sharpness
+peaks. PiTrac gets the camera back as soon as you leave the page. Below the view
+are PiTrac's three calibration steps, done once and again only when the hardware
+changes:
+
+1. **Strobe.** Sets the current through the strobe LEDs. Under a minute.
+2. **Lens**, each camera. Hold PiTrac's pattern in front of the camera and move it
+   across the picture, near and far, tilted, until PiTrac has 40 good pictures.
+   The pattern is at `http://<hostname>.local:8080/api/calibration/charuco-board`.
+   Print it, or show it full screen on a tablet or laptop at full brightness: its
+   size does not matter, only that it is flat.
+   Take the infrared filter off camera 2 for this step.
+3. **Ball position**, each camera, with PiTrac's calibration rig and the filter
+   back on camera 2.
 
 ---
 
