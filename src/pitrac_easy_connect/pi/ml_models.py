@@ -105,7 +105,14 @@ def _repo_models(repo: Path) -> List[Path]:
 def _files_under(directory: Path) -> List[Path]:
     if not directory.is_dir():
         return []
-    return sorted(path for path in directory.rglob("*") if path.is_file())
+    try:
+        return sorted(path for path in directory.rglob("*") if path.is_file())
+    except FileNotFoundError:
+        # Removed while it was being counted (a transfer, or someone deleting
+        # it). Windows removes a tree a piece at a time, so its walk can meet
+        # a folder that has just gone; seen in the release build's tests as
+        # "could not be checked" where the answer was "not installed".
+        return []
 
 
 def installed_files(installed_dir: Path = INSTALLED_DIR) -> Dict[str, int]:

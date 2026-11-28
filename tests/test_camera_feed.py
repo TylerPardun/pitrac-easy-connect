@@ -432,7 +432,10 @@ def test_a_switch_opens_the_new_camera_once_however_often_it_is_asked(service):
         assert second.requests == [{"camera": "camera1"}], "camera 1 was opened more than once"
         during = [h for h in heard if h.get("camera") != 2]
         assert all(h["state"] != "stopped" for h in during), during
-        assert any(h == {"state": "opening", "camera": 1, "frame": 0} for h in heard)
+        # The "opening" window can be a few milliseconds on a fast machine,
+        # shorter than this polls; what matters is above, and that nothing
+        # heard about camera 1 said it had stopped.
+        assert any(h.get("camera") == 1 and h["state"] in ("opening", "live") for h in heard)
     finally:
         service.stop_camera_view()
         first.stop()
