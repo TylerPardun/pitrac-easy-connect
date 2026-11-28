@@ -79,6 +79,7 @@ analysis = Analysis(
         "pitrac_easy_connect.companion.service",
         "pitrac_easy_connect.companion.web",
         "pitrac_easy_connect.companion.page",
+        "pitrac_easy_connect.companion.camera_feed",
         "pitrac_easy_connect.companion.link_client",
         "pitrac_easy_connect.companion.simulator_session",
         "pitrac_easy_connect.companion.shotlog",

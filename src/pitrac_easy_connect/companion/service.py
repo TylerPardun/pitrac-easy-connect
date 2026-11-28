@@ -68,6 +68,7 @@ from ..models import TEST_SHOT, PlayMode, Simulator
 from . import clubs as caddie
 from . import opengolfsim
 from . import self_update
+from .camera_feed import CameraFeed
 from .link_client import CompanionLinkClient
 from . import shotlog
 from .rangeplay import RangeSession
@@ -266,6 +267,18 @@ class CompanionService:
         self._shots_delivered = 0
         self._shots_lost = 0
         self._pi_status: Dict[str, Any] = {}
+        #: The camera being looked through, if any; see camera_feed.py. One at a
+        #: time, because each open feed holds a camera PiTrac needs back.
+        self._camera_feed: Optional[CameraFeed] = None
+        self._camera_lock = threading.Lock()
+        #: Held for the whole of a change of camera. Closing one feed takes up
+        #: to a second; a second request arriving meanwhile must wait for it,
+        #: not open the same camera again beside it -- two feeds for one
+        #: camera is one that PiTrac cannot open.
+        self._camera_switch = threading.Lock()
+        #: The camera being opened while a switch is under way, so a page
+        #: asking meanwhile hears "opening camera 2", not "stopped".
+        self._camera_opening: Optional[int] = None
         self._was_linked = False
         #: What the enclosure was last told, to know when that stops being true.
         self._reported_simulator: Optional[Dict[str, Any]] = None
@@ -1089,6 +1102,7 @@ class CompanionService:
             self._pi_status = {}
         if client is not None:
             client.stop()
+        self.stop_camera_view()
 
     def _on_enclosure_status(self, payload: Dict[str, Any]) -> None:
         with self._lock:
@@ -2643,6 +2657,65 @@ class CompanionService:
         detected["available"] = True
         detected["dashboardUrl"] = base
         return detected
+
+    def camera_view(self, camera: Any) -> Dict[str, Any]:
+        """Start looking through camera 1 or 2, or stop looking (None).
+
+        Choosing the camera already open keeps it; choosing the other closes
+        the first, so PiTrac gets it back before the next one opens.
+        """
+
+        if camera in (None, "", 0, "0"):
+            self.stop_camera_view()
+            return {"state": "stopped", "camera": None}
+        try:
+            number = int(camera)
+        except (TypeError, ValueError):
+            raise ValueError("PiTrac has camera 1 and camera 2")
+        if number not in (1, 2):
+            raise ValueError("PiTrac has camera 1 and camera 2")
+        client = self._link
+        base = self._dashboard_url() if client is not None and client.connected else ""
+        if not base:
+            raise ValueError("Connect to PiTrac to look through its cameras.")
+        with self._camera_switch:
+            with self._camera_lock:
+                feed = self._camera_feed
+                if feed is not None and feed.camera == number and feed.running:
+                    return feed.info()
+                self._camera_feed, self._camera_opening = None, number
+            try:
+                if feed is not None:
+                    feed.stop()
+                fresh = CameraFeed(base, number).start()
+                with self._camera_lock:
+                    self._camera_feed = fresh
+            finally:
+                with self._camera_lock:
+                    self._camera_opening = None
+            return fresh.info()
+
+    def camera_frame(self, after: int = 0):
+        """The newest picture newer than `after`, if any, and the view's state.
+
+        Asking is what keeps the camera open; when the page stops asking, the
+        feed closes itself and the camera goes back to PiTrac.
+        """
+
+        with self._camera_lock:
+            feed, opening = self._camera_feed, self._camera_opening
+        if feed is None:
+            if opening is not None:
+                return None, {"state": "opening", "camera": opening, "frame": 0}
+            return None, {"state": "stopped", "camera": None, "frame": 0}
+        return feed.latest(after)
+
+    def stop_camera_view(self) -> None:
+        with self._camera_switch:
+            with self._camera_lock:
+                feed, self._camera_feed = self._camera_feed, None
+            if feed is not None:
+                feed.stop()
 
     def close(self) -> None:
         self._update_check_stop.set()

@@ -64,6 +64,19 @@ PAGE = r"""<!doctype html>
   .camrow{display:flex;justify-content:space-between;gap:12px;padding:9px 0;
     border-bottom:1px solid var(--line-soft);font-size:.87rem}
   .camrow span:first-child{color:var(--muted)}
+  .camview{position:relative;background:#000;border:1px solid var(--line);border-radius:12px;
+    overflow:hidden;aspect-ratio:1456/1088;max-height:58vh;margin:12px auto 0}
+  .camview canvas{display:block;width:100%;height:100%;object-fit:contain}
+  .camhint{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+    padding:24px;text-align:center;color:var(--muted);font-size:.92rem;line-height:1.45}
+  .cammeters{display:grid;grid-template-columns:2fr 1fr 1fr;gap:9px;margin-top:14px}
+  .cammeters>div{border:1px solid var(--line);border-radius:10px;background:var(--panel);padding:10px 12px}
+  .cammeters span{display:block;color:var(--muted);font-size:.75rem;font-weight:700}
+  .cammeters b{font-size:1.25rem;font-variant-numeric:tabular-nums}
+  .cambar{position:relative;height:6px;border-radius:3px;background:var(--line-soft);margin-top:8px}
+  .cambar em{position:absolute;left:0;top:0;bottom:0;border-radius:3px;background:var(--accent)}
+  .cambar s{position:absolute;top:-3px;bottom:-3px;width:2px;background:var(--text);text-decoration:none}
+  [data-cam].on{border-color:var(--accent);color:var(--text)}
   .shotgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:9px}
   .shotgrid a{display:block;border:1px solid var(--line);border-radius:9px;overflow:hidden;
     background:var(--panel);text-decoration:none}
@@ -305,6 +318,7 @@ PAGE = r"""<!doctype html>
     <button data-pane="play" class="on" aria-current="page">Home</button>
     <button data-pane="range">Practice range</button>
     <button data-pane="shots">Shot history</button>
+    <button data-pane="cameras">Cameras</button>
     <button data-pane="simulator">Play mode</button>
   </nav>
   <button class="tool" id="openConsole" title="Developer console (Alt+Shift+D)"
@@ -469,6 +483,37 @@ PAGE = r"""<!doctype html>
   <div class="shotactions">
     <button class="quiet" id="clearShots">Clear shot history</button>
   </div>
+</div></div>
+
+<div class="pane" id="pane-cameras"><div class="shots">
+  <h1>Cameras</h1>
+  <div class="row2">
+    <button class="quiet" data-cam="1">Camera 1</button>
+    <button class="quiet" data-cam="2">Camera 2</button>
+  </div>
+  <div class="why">See what each camera sees, at the exposure PiTrac measures with. PiTrac
+    cannot measure shots while a camera is open here; it gets the camera back as soon as
+    you leave this tab.</div>
+  <div class="cammeters">
+    <div><span>Sharpness · centre of the picture</span><b id="camSharp">–</b>
+      <div class="cambar"><em id="camSharpBar" style="width:0"></em><s id="camSharpBest" style="left:0;display:none"></s></div></div>
+    <div><span>Brightness</span><b id="camBright">–</b></div>
+    <div><span>Pictures a second</span><b id="camFps">–</b></div>
+  </div>
+  <div class="why" id="camAdvice"></div>
+  <div class="camview"><canvas id="camCanvas" width="1456" height="1088"></canvas>
+    <div class="camhint" id="camHint">Choose a camera.</div></div>
+  <div class="shotactions"><button class="quiet" id="camResetBest">Start focusing again</button></div>
+
+  <h3 class="sech">Focusing a camera</h3>
+  <ol class="simsteps">
+    <li>Put something with fine detail, like printed text, where the ball will sit.</li>
+    <li>Turn the lens slowly. Sharpness rises as the picture comes into focus, and the white mark
+      keeps the best it has reached.</li>
+    <li>Turn just past the best, then back to it. Tighten the lens's locking ring if it has one.</li>
+    <li>Focus camera 2 before fitting its infrared filter. With the filter on, it sees only the
+      strobe's light.</li>
+  </ol>
 </div></div>
 
 <div class="pane frame" id="pane-pitrac">
@@ -906,6 +951,7 @@ function boardCards(data){
     {pane:"range", title:"Practice range", detail:"Aim at a target and track your ball flight."},
     {pane:"shots", title:"Shot history", detail:shots ? shots+(shots===1?" shot recorded":" shots recorded") : "Distances and dispersion by club."},
     {pane:"simulator", title:"Play mode", detail:isLocal(data) ? "Local Range" : data.simulatorLabel || "Choose a simulator"},
+    {pane:"cameras", title:"Cameras", needsLink:true, detail:linked ? "See what each camera sees, and focus them." : "Connect to PiTrac to look through its cameras."},
     {pane:"setup", title:"Wi-Fi & setup", needsLink:true, detail:linked ? "Manage the enclosure and its network." : "Connect to PiTrac to open settings."},
     {pane:"pitrac", title:"Launch monitor", needsLink:true, detail:linked ? "Camera alignment and calibration." : "Connect to PiTrac to open the dashboard."},
   ].map(card=>Object.assign(card, {disabled: !!card.needsLink && !linked}));
@@ -1691,7 +1737,9 @@ $("bkFile").addEventListener("change",async event=>{
 // --- the window's tabs ---------------------------------------------------
 
 function showPane(name){
+  const leaving=pane;
   pane=name;
+  if(leaving==="cameras" && name!=="cameras") camRelease();
   (name==="play" ? $("homeAlert") : $("paneAlert")).appendChild($("err"));
   if(name==="shots" && status){ renderShots(status.shotLog); renderImages(status.enclosure); }
   document.querySelectorAll(".pane").forEach(p=>p.classList.toggle("on", p.id==="pane-"+name));
@@ -1705,6 +1753,7 @@ function showPane(name){
     if(RANGE.start()) RANGE.resize();
     refreshRange();
   }
+  if(name==="cameras" && CAM.camera && !CAM.failed) camOpen(CAM.camera);
   unloadHiddenFrames();
   loadFrames();
 }
@@ -1715,6 +1764,157 @@ document.querySelectorAll("#tabs button").forEach(button=>
 document.addEventListener("click",function(event){
   const card=event.target.closest && event.target.closest("#board button[data-pane]");
   if(card && !card.disabled) showPane(card.dataset.pane);
+});
+
+// --- looking through PiTrac's cameras --------------------------------------
+//
+// The app relays PiTrac's own camera feed (camera_feed.py). The feed stays
+// open only while this asks for pictures, so the loop runs only while the
+// Cameras tab is showing and the window is visible; PiTrac gets the camera
+// back when either stops, and the camera is told to close at once on leaving.
+
+const CAM={camera:0, frame:0, failed:false, looping:false, sharp:0, best:0, seq:0};
+
+function camShowing(){ return pane==="cameras" && !document.hidden && CAM.camera && !CAM.failed; }
+
+function camHint(text){
+  $("camHint").textContent=text||"";
+  $("camHint").style.display=text?"":"none";
+}
+
+function camMark(){
+  document.querySelectorAll("[data-cam]").forEach(b=>
+    b.classList.toggle("on", Number(b.dataset.cam)===CAM.camera));
+}
+
+function camResetMeters(){
+  CAM.sharp=0; CAM.best=0;
+  $("camSharp").textContent="–"; $("camBright").textContent="–"; $("camFps").textContent="–";
+  $("camSharpBar").style.width="0"; $("camSharpBest").style.display="none";
+  $("camAdvice").textContent="";
+}
+
+async function camOpen(number){
+  const seq=++CAM.seq;
+  const switching=CAM.camera!==number;
+  CAM.camera=number; CAM.failed=false;
+  if(switching){ CAM.frame=0; camResetMeters(); }
+  camMark();
+  camHint(CAM.frame ? "" : "Opening camera "+number+"… PiTrac takes a few seconds to start it.");
+  try{
+    await api("/api/camera-view",{camera:number});
+  }catch(error){
+    if(seq===CAM.seq) camFail(error.message);
+    return;
+  }
+  if(seq===CAM.seq) camLoop();
+}
+
+function camFail(message){
+  CAM.failed=true;
+  camHint((message||"The camera could not be shown.")+" Choose the camera again to retry.");
+}
+
+function camRelease(){
+  CAM.seq++;
+  api("/api/camera-view",{camera:null}).catch(()=>{});
+}
+
+async function camLoop(){
+  if(CAM.looping) return;
+  CAM.looping=true;
+  try{
+    while(camShowing()){
+      const started=Date.now();
+      try{ await camTick(); }
+      catch(error){ camHint("Waiting for Easy-Connect…"); }
+      await new Promise(r=>setTimeout(r, Math.max(15, 70-(Date.now()-started))));
+    }
+  }finally{ CAM.looping=false; }
+}
+
+async function camTick(){
+  const wanted=CAM.camera, seq=CAM.seq;
+  const response=await fetch("/api/camera-frame?after="+CAM.frame, apiOptions());
+  if(seq!==CAM.seq || wanted!==CAM.camera) return;
+  const type=response.headers.get("Content-Type")||"";
+  if(type.indexOf("image/jpeg")===0){
+    if(Number(response.headers.get("X-Camera-Number"))!==wanted) return;
+    const frame=Number(response.headers.get("X-Camera-Frame"))||CAM.frame+1;
+    const bitmap=await createImageBitmap(await response.blob());
+    if(seq!==CAM.seq) return;
+    CAM.frame=frame;
+    camDraw(bitmap);
+    $("camFps").textContent=response.headers.get("X-Camera-Fps")||"–";
+    camHint("");
+    return;
+  }
+  const info=await response.json().catch(()=>({}));
+  if(info.camera && info.camera!==wanted) return;
+  if(info.state==="failed") camFail(info.error);
+  else if(info.state==="stopped") await camOpen(wanted);   // it closed while nobody looked
+  else if(info.state==="opening" && !CAM.frame)
+    camHint("Opening camera "+wanted+"… PiTrac takes a few seconds to start it.");
+}
+
+//: Sharpness is the spread of a Laplacian over the middle of the picture:
+//: edges in focus are steep, so they spread it widely. The number means
+//: nothing on its own -- it depends on what is in view -- which is why it is
+//: shown against the best this camera has reached since it was opened.
+function camDraw(bitmap){
+  const canvas=$("camCanvas");
+  if(canvas.width!==bitmap.width || canvas.height!==bitmap.height){
+    canvas.width=bitmap.width; canvas.height=bitmap.height;
+  }
+  const ctx=canvas.getContext("2d", {willReadFrequently:true});
+  ctx.drawImage(bitmap,0,0);
+  if(bitmap.close) bitmap.close();
+  const w=Math.floor(canvas.width/2), h=Math.floor(canvas.height/2);
+  const x0=Math.floor(canvas.width/4), y0=Math.floor(canvas.height/4);
+  const px=ctx.getImageData(x0,y0,w,h).data;
+  const grey=new Float32Array(w*h);
+  let total=0;
+  for(let i=0,j=0;i<grey.length;i++,j+=4){
+    const v=0.299*px[j]+0.587*px[j+1]+0.114*px[j+2];
+    grey[i]=v; total+=v;
+  }
+  let sum=0, sumSq=0, n=0;
+  for(let y=1;y<h-1;y++){
+    for(let x=1;x<w-1;x++){
+      const i=y*w+x;
+      const lap=grey[i-1]+grey[i+1]+grey[i-w]+grey[i+w]-4*grey[i];
+      sum+=lap; sumSq+=lap*lap; n++;
+    }
+  }
+  const variance=n ? sumSq/n-(sum/n)*(sum/n) : 0;
+  const brightness=total/grey.length;
+  // JPEG noise makes single frames jumpy; a short average steadies the number.
+  CAM.sharp=CAM.sharp ? CAM.sharp*0.6+variance*0.4 : variance;
+  CAM.best=Math.max(CAM.best, CAM.sharp);
+  // Badly out of focus it reads 1 or 2, where whole numbers are too coarse
+  // to see the turn of a lens help or hurt.
+  $("camSharp").textContent=CAM.sharp<10 ? CAM.sharp.toFixed(1) : Math.round(CAM.sharp).toLocaleString();
+  $("camSharpBar").style.width=(CAM.best ? Math.min(100, 100*CAM.sharp/CAM.best) : 0)+"%";
+  const mark=$("camSharpBest"); mark.style.display=""; mark.style.left="calc(100% - 2px)";
+  $("camBright").textContent=Math.round(100*brightness/255)+"%";
+  $("camAdvice").textContent=camAdvice(brightness, CAM.camera);
+}
+
+function camAdvice(brightness, number){
+  if(brightness<8) return "Almost no light is reaching camera "+number+". Check for a lens cap "
+    + "or anything covering it. A lens with an infrared filter sees only the strobe, so it looks "
+    + "black in ordinary room light.";
+  if(brightness>235) return "Camera "+number+" is washed out. This is PiTrac's measuring exposure, "
+    + "made for the strobe; strong daylight or a lamp aimed at the camera will swamp it.";
+  return "";
+}
+
+document.querySelectorAll("[data-cam]").forEach(button=>
+  button.addEventListener("click",()=>camOpen(Number(button.dataset.cam))));
+$("camResetBest").addEventListener("click", camResetMeters);
+document.addEventListener("visibilitychange",()=>{
+  if(pane!=="cameras" || !CAM.camera || CAM.failed) return;
+  if(document.hidden) camRelease(); else camOpen(CAM.camera);
 });
 
 /*__RANGE_SCRIPT__*/

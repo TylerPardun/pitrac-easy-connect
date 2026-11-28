@@ -14,7 +14,7 @@ from collections import Counter
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from ..common import jsontext
 from ..common.errors import EasyConnectError
@@ -143,6 +143,9 @@ class CompanionHandler(BaseHTTPRequestHandler):
         if path == "/api/backup":
             self._download_backup()
             return
+        if path == "/api/camera-frame":
+            self._camera_frame()
+            return
         if path == "/api/instance":
             self._json(
                 HTTPStatus.OK,
@@ -203,6 +206,7 @@ class CompanionHandler(BaseHTTPRequestHandler):
             "/api/club": lambda body: service.set_club(str(body.get("club", ""))),
             "/api/shots/clear": lambda body: service.clear_shots(),
             "/api/cameras": lambda body: service.cameras(),
+            "/api/camera-view": lambda body: service.camera_view(body.get("camera")),
             "/api/update/now": lambda body: service.update_now(),
             "/api/update/reveal": lambda body: service.reveal_downloaded_update(),
             "/api/update/check": lambda body: service.check_for_updates(),
@@ -293,6 +297,39 @@ class CompanionHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     # --- Wire -------------------------------------------------------------
+
+    def _camera_frame(self) -> None:
+        """The newest camera picture, or the view's state when there is none.
+
+        A picture comes back as image/jpeg with the view's state in headers;
+        anything else -- nothing newer yet, opening, stopped, failed -- as the
+        usual JSON. The page tells them apart by type.
+        """
+
+        query = parse_qs(urlparse(self.path).query)
+        try:
+            after = max(0, int((query.get("after") or ["0"])[0]))
+        except ValueError:
+            after = 0
+        try:
+            jpeg, info = self.server.service.camera_frame(after)
+        except Exception as exc:
+            self._json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": {"failed": str(exc)}})
+            return
+        if jpeg is None:
+            self._json(HTTPStatus.OK, info)
+            return
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", "image/jpeg")
+        self.send_header("Content-Length", str(len(jpeg)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy", CONTENT_SECURITY_POLICY)
+        self.send_header("X-Camera-Frame", str(info.get("frame", 0)))
+        self.send_header("X-Camera-Fps", str(info.get("fps", 0)))
+        self.send_header("X-Camera-Number", str(info.get("camera") or ""))
+        self.end_headers()
+        self.wfile.write(jpeg)
 
     def _host_allowed(self) -> bool:
         """Only answer to loopback names.
