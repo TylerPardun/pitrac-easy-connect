@@ -77,6 +77,27 @@ PAGE = r"""<!doctype html>
   .cambar em{position:absolute;left:0;top:0;bottom:0;border-radius:3px;background:var(--accent)}
   .cambar s{position:absolute;top:-3px;bottom:-3px;width:2px;background:var(--text);text-decoration:none}
   [data-cam].on{border-color:var(--accent);color:var(--text)}
+  .calstep{border:1px solid var(--line);border-radius:12px;background:var(--panel);padding:14px 16px;margin-top:10px}
+  .calstep h4{margin:0;font-size:1rem;display:flex;gap:10px;align-items:center;justify-content:space-between}
+  .calstep p{margin:6px 0 0;color:var(--muted);font-size:.88rem;line-height:1.45}
+  .calchip{font-size:.72rem;font-weight:800;letter-spacing:.04em;padding:3px 8px;border-radius:999px;
+    border:1px solid var(--line);color:var(--muted);white-space:nowrap}
+  .calchip.done{background:var(--accent);color:var(--accent-text);border-color:var(--accent)}
+  .calchip.bad{border-color:var(--red);color:var(--red)}
+  .calcam{display:grid;grid-template-columns:auto 1fr auto;gap:10px;align-items:center;
+    padding:10px 0 0;margin-top:10px;border-top:1px solid var(--line-soft)}
+  .calcam b{font-size:.9rem}
+  .calcam .calchip,.calcam select{justify-self:start}
+  .calcam .acts{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+  .calcam .acts button,.calstep .acts button{padding:7px 12px;font-size:.84rem}
+  .calrun{grid-column:1/-1;font-size:.85rem;color:var(--muted);line-height:1.5}
+  .calrun .hint{color:var(--text);font-weight:650}
+  .calbars{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:6px}
+  .calbars div span{display:block;font-size:.72rem}
+  .calbars .cambar{margin-top:4px}
+  .calbad{color:var(--red);font-size:.86rem;margin-top:8px;line-height:1.45}
+  .calstep select{padding:7px 10px;border-radius:8px;border:1px solid var(--line);
+    background:var(--bg);color:var(--text);font:inherit;font-size:.84rem}
   .shotgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:9px}
   .shotgrid a{display:block;border:1px solid var(--line);border-radius:9px;overflow:hidden;
     background:var(--panel);text-decoration:none}
@@ -504,6 +525,12 @@ PAGE = r"""<!doctype html>
   <div class="camview"><canvas id="camCanvas" width="1456" height="1088"></canvas>
     <div class="camhint" id="camHint">Choose a camera.</div></div>
   <div class="shotactions"><button class="quiet" id="camResetBest">Start focusing again</button></div>
+
+  <h3 class="sech">Calibration</h3>
+  <div class="why">PiTrac needs these once, in this order, and again only when the hardware
+    changes. PiTrac does the measuring; this runs its steps and says what they found.</div>
+  <div id="calMeasuring"></div>
+  <div id="calSteps" class="empty">Checking PiTrac…</div>
 
   <h3 class="sech">Focusing a camera</h3>
   <ol class="simsteps">
@@ -1754,6 +1781,7 @@ function showPane(name){
     refreshRange();
   }
   if(name==="cameras" && CAM.camera && !CAM.failed) camOpen(CAM.camera);
+  if(name==="cameras") calRefresh();
   unloadHiddenFrames();
   loadFrames();
 }
@@ -1908,6 +1936,176 @@ function camAdvice(brightness, number){
     + "made for the strobe; strong daylight or a lamp aimed at the camera will swamp it.";
   return "";
 }
+
+// --- calibration -------------------------------------------------------
+//
+// PiTrac's three steps (calibration.py), read once a second and a half while
+// the Cameras tab is open. Everything shown comes from PiTrac and is escaped.
+
+const CAL={data:null, busy:"", note:"", noteBad:false, noteFor:""};
+
+async function calRefresh(){
+  if(pane!=="cameras" || document.hidden) return;
+  try{ CAL.data=await api("/api/calibration-status"); }
+  catch(error){ CAL.data={available:false, message:error.message}; }
+  renderCal();
+}
+
+async function calDo(action, camera, extra){
+  if(CAL.busy) return;
+  CAL.busy=action+(camera||""); CAL.note=""; CAL.noteBad=false;
+  CAL.noteFor = /strobe|measuring/.test(action) ? "strobe" : (/lens/.test(action) ? "lens" : "ball");
+  renderCal();
+  try{
+    if(action==="lens") camOpen(Number(camera));
+    if(action==="ball" || action==="check-ball") camLetGo("Camera released for PiTrac's ball calibration.");
+    const result=await api("/api/calibration", Object.assign({action:action, camera:camera}, extra||{}));
+    if(action==="check-ball") CAL.note = result.found
+      ? "PiTrac found the ball for camera "+camera+"."
+      : "PiTrac did not find a ball for camera "+camera+". Check it is on the right spot and well lit.";
+    if(action==="measure-strobe") CAL.note = result.text || ("The strobe LEDs drew "+result.current+" A.");
+    CAL.noteBad = (action==="check-ball" && !result.found) || (action==="measure-strobe" && result.ok===false);
+  }catch(error){
+    CAL.note=(camera ? "Camera "+camera+": " : "")+error.message; CAL.noteBad=true;
+  }finally{
+    CAL.busy="";
+    calRefresh();
+  }
+}
+
+function camLetGo(why){
+  CAM.seq++; CAM.camera=0; CAM.frame=0; camMark(); camResetMeters(); camHint(why);
+}
+
+function calChip(done, bad, running, words){
+  const cls = running ? "" : (bad ? "bad" : (done ? "done" : ""));
+  return `<span class="calchip ${cls}">${esc(words)}</span>`;
+}
+
+function calPct(value){ return Math.round(100*(Number(value)||0)); }
+
+function calBar(label, value, target){
+  const share = target ? Math.min(100, 100*(Number(value)||0)/target) : 0;
+  return `<div><span>${esc(label)}</span><div class="cambar"><em style="width:${share}%"></em></div></div>`;
+}
+
+function renderLensRun(run){
+  const req=run.requirements||{};
+  const bins=req.bins||{};
+  const binTarget=req.bin_target||3;
+  const sizes=["small","medium","large"].map(k=>(bins[k]||0)+"/"+binTarget+" "+({small:"far",medium:"middle",large:"near"})[k]).join(" · ");
+  return `<div class="calrun">
+    <div>${esc(run.message||"")}</div>
+    ${run.hint?`<div class="hint">${esc(run.hint)}</div>`:""}
+    <div>Pictures ${esc(run.images_captured||0)} of ${esc(run.target_images||40)} · distances ${esc(sizes)}</div>
+    <div class="calbars">
+      ${calBar("Picture covered "+calPct(req.coverage)+"% of "+calPct(req.coverage_target)+"%", req.coverage, req.coverage_target)}
+      ${calBar("Tilted "+calPct(req.tilt)+"% of "+calPct(req.tilt_target)+"%", req.tilt, req.tilt_target)}
+      ${calBar("Progress "+esc(run.progress||0)+"%", run.progress||0, 100)}
+    </div></div>`;
+}
+
+function renderCal(){
+  const host=$("calSteps"), data=CAL.data;
+  if(!data || !data.available){
+    $("calMeasuring").innerHTML="";
+    host.className="empty"; host.textContent=(data&&data.message)||"Checking PiTrac…"; return;
+  }
+  host.className="";
+  const busy=!!CAL.busy;
+  const dis=(extra)=>(busy||extra)?" disabled":"";
+  $("calMeasuring").innerHTML = data.measuring
+    ? `<div class="calstep"><h4>PiTrac is measuring shots
+         <button class="quiet" data-cal="stop-measuring"${dis()}>Stop PiTrac</button></h4>
+       <p>Calibration needs PiTrac stopped. Start it again from its dashboard when you are done.</p></div>`
+    : "";
+
+  const strobe=data.strobe, sr=strobe.run||{}, v=strobe.verdict||{};
+  const strobeRunning=sr.state==="calibrating";
+  let strobeWords = strobeRunning ? "Calibrating "+(sr.progress||0)+"%"
+    : (strobe.calibrated ? "Calibrated" : (v.ok===false ? "LEDs not powered" : "Needs calibration"));
+  let strobeHtml=`<div class="calstep"><h4>1 · Strobe ${calChip(strobe.calibrated, v.ok===false || sr.state==="failed", strobeRunning, strobeWords)}</h4>
+    <p>Sets the current through the strobe LEDs so they flash bright without being overdriven. It is
+      measured on the V3 board; the cameras and the infrared filter play no part. Takes under a minute,
+      and the strobe flashes.</p>`;
+  if(strobeRunning) strobeHtml+=`<div class="calrun">${esc(sr.message||"")}</div>`;
+  if(sr.state==="failed" || sr.state==="error") strobeHtml+=`<div class="calbad">${esc(sr.message||"Strobe calibration failed.")}</div>`;
+  if(v.ok===false && v.text) strobeHtml+=`<div class="calbad">${esc(v.text)}</div>`;
+  if(v.ok===true) strobeHtml+=`<div class="calrun">The LEDs draw ${esc(v.current)} A of ${esc(v.target)} A.</div>`;
+  strobeHtml+=`<div class="calcam"><b>LEDs</b>
+      <select id="calLed"${dis(strobeRunning)}>
+        <option value="v3"${strobe.ledType==="v3"?" selected":""}>V3 LED board (10 A)</option>
+        <option value="legacy"${strobe.ledType==="legacy"?" selected":""}>Legacy 100 W LED (9 A)</option></select>
+      <div class="acts">
+        <button class="quiet" data-cal="measure-strobe"${dis(strobeRunning || !strobe.safe)}>Check the strobe</button>
+        <button data-cal="strobe"${dis(strobeRunning)}>${strobe.calibrated?"Calibrate again":"Calibrate the strobe"}</button>
+      </div></div></div>`;
+
+  let lensHtml=`<div class="calstep"><h4>2 · Lens ${calChip(
+      data.cameras.camera1.lens.calibrated && data.cameras.camera2.lens.calibrated, false, false,
+      [1,2].filter(n=>data.cameras["camera"+n].lens.calibrated).length+" of 2 done")}</h4>
+    <p>Needs PiTrac's pattern, printed at 100% so one square measures 23 mm, mounted flat on stiff
+      board. Hold it in front of the camera and move it slowly: across the whole picture, near and far,
+      and tilted. PiTrac takes a picture every two seconds; green on the view above marks where the
+      board has been. <strong>Camera 2: take its infrared filter off first.</strong></p>`;
+  [1,2].forEach(n=>{
+    const lens=data.cameras["camera"+n].lens, run=lens.run||{};
+    const failed=run.status==="failed"||run.status==="error";
+    lensHtml+=`<div class="calcam"><b>Camera ${n}</b>
+      ${calChip(lens.calibrated, failed, lens.running, lens.running?"Capturing":(lens.calibrated?"Calibrated":(failed?"Failed":"Not yet")))}
+      <div class="acts">${lens.running
+        ? `<button class="quiet" data-cal="stop-lens" data-camera="${esc(n)}"${dis()}>Stop</button>`
+        : `<button data-cal="lens" data-camera="${esc(n)}"${dis(data.measuring)}>${lens.calibrated?"Calibrate again":"Calibrate camera "+n}</button>`}</div>
+      ${lens.running ? renderLensRun(run) : ""}
+      ${!lens.running && (failed || run.status==="completed") && run.message ? `<div class="calrun${failed?" calbad":""}">${esc(run.message)}</div>` : ""}
+    </div>`;
+  });
+  lensHtml+="</div>";
+
+  let ballHtml=`<div class="calstep"><h4>3 · Ball position ${calChip(
+      data.cameras.camera1.position.calibrated && data.cameras.camera2.position.calibrated, false, false,
+      [1,2].filter(n=>data.cameras["camera"+n].position.calibrated).length+" of 2 done")}</h4>
+    <p>Needs PiTrac's calibration rig in front of the enclosure, and the infrared filter back on
+      camera 2. Camera 1: one ball on the floor at the Ball 1 spot. Camera 2: one ball at the Ball 2
+      spot on the rig, in mid-air. Check the ball first; calibrating takes up to a minute for camera 1
+      and two for camera 2. The strobe must be calibrated.</p>`;
+  [1,2].forEach(n=>{
+    const pos=data.cameras["camera"+n].position, run=pos.run||{}, result=pos.result;
+    const failed=(result && result.ok===false) || run.status==="failed" || run.status==="error";
+    ballHtml+=`<div class="calcam"><b>Camera ${n}</b>
+      ${calChip(pos.calibrated, failed, pos.running, pos.running?(run.status==="checking_ball"?"Looking for the ball":"Calibrating"):(pos.calibrated?"Calibrated":(failed?"Failed":"Not yet")))}
+      <div class="acts">${pos.running
+        ? `<button class="quiet" data-cal="stop-ball" data-camera="${esc(n)}"${dis()}>Stop</button>`
+        : `<button class="quiet" data-cal="check-ball" data-camera="${esc(n)}"${dis(data.measuring)}>Check the ball</button>
+           <button data-cal="ball" data-camera="${esc(n)}"${dis(data.measuring || !strobe.calibrated)}>${pos.calibrated?"Calibrate again":"Calibrate camera "+n}</button>`}</div>
+      ${pos.running && run.message ? `<div class="calrun">${esc(run.message)}</div>` : ""}
+      ${!pos.running && result && result.message ? `<div class="calrun${result.ok?"":" calbad"}">${esc(result.message)}</div>` : ""}
+    </div>`;
+  });
+  ballHtml+="</div>";
+
+  // A message belongs to the step that produced it, not the top of the list.
+  const note = CAL.note ? `<div class="${CAL.noteBad?"calbad":"calrun"}">${esc(CAL.note)}</div>` : "";
+  const withNote = (html, step) => CAL.noteFor===step && note ? html.replace(/<\/div>$/, note+"</div>") : html;
+  const html = withNote(strobeHtml,"strobe") + withNote(lensHtml,"lens") + withNote(ballHtml,"ball");
+  if(!changed(host, html)) return;
+  host.innerHTML = html;
+}
+
+document.addEventListener("click", function(event){
+  const button = event.target.closest && event.target.closest("#calSteps [data-cal], #calMeasuring [data-cal]");
+  if(!button || button.disabled) return;
+  const action=button.dataset.cal, camera=button.dataset.camera ? Number(button.dataset.camera) : undefined;
+  if(action==="strobe"){
+    const led=$("calLed") ? $("calLed").value : "v3";
+    if(!confirm("Calibrate the strobe for the "+(led==="v3"?"V3 LED board (10 A)":"legacy 100 W LED (9 A)")+"?\n\nThe strobe will flash for under a minute. Do not look straight into it.")) return;
+    calDo("strobe", undefined, {ledType: led});
+    return;
+  }
+  if(action==="stop-measuring" && !confirm("Stop PiTrac measuring shots so it can be calibrated?")) return;
+  calDo(action, camera);
+});
+setInterval(calRefresh, 1500);
 
 document.querySelectorAll("[data-cam]").forEach(button=>
   button.addEventListener("click",()=>camOpen(Number(button.dataset.cam))));

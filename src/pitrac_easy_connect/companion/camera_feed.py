@@ -32,6 +32,8 @@ import time
 from typing import Any, Callable, Dict, Optional, Tuple
 from urllib.parse import urlparse
 
+from ..common import jsontext
+
 FEED_PATH = "/ws/distortion-feed"
 
 #: Far larger than one frame: PiTrac sends 960-pixel JPEGs of 50-150 kB.
@@ -339,7 +341,7 @@ class CameraFeed:
                             self._state = LIVE
                 elif opcode == 0x1:
                     try:
-                        message = json.loads(payload.decode("utf-8"))
+                        message = jsontext.loads(payload.decode("utf-8"))
                     except (UnicodeDecodeError, ValueError):
                         continue
                     if not isinstance(message, dict):

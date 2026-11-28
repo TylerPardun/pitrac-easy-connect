@@ -68,6 +68,7 @@ from ..models import TEST_SHOT, PlayMode, Simulator
 from . import clubs as caddie
 from . import opengolfsim
 from . import self_update
+from .calibration import PitracCalibration
 from .camera_feed import CameraFeed
 from .link_client import CompanionLinkClient
 from . import shotlog
@@ -279,6 +280,7 @@ class CompanionService:
         #: The camera being opened while a switch is under way, so a page
         #: asking meanwhile hears "opening camera 2", not "stopped".
         self._camera_opening: Optional[int] = None
+        self.calibration = PitracCalibration(self._linked_dashboard_url)
         self._was_linked = False
         #: What the enclosure was last told, to know when that stops being true.
         self._reported_simulator: Optional[Dict[str, Any]] = None
@@ -2709,6 +2711,49 @@ class CompanionService:
                 return None, {"state": "opening", "camera": opening, "frame": 0}
             return None, {"state": "stopped", "camera": None, "frame": 0}
         return feed.latest(after)
+
+    def _linked_dashboard_url(self) -> str:
+        client = self._link
+        return self._dashboard_url() if client is not None and client.connected else ""
+
+    def calibration_status(self) -> Dict[str, Any]:
+        return self.calibration.status()
+
+    def calibrate(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        """One step of PiTrac's calibration; see calibration.py."""
+
+        action = str(body.get("action", ""))
+        camera = body.get("camera")
+        if action == "strobe":
+            return self.calibration.start_strobe(str(body.get("ledType") or "v3"))
+        if action == "measure-strobe":
+            return self.calibration.measure_strobe()
+        if action == "stop-measuring":
+            return self.calibration.stop_measuring()
+        if action == "lens":
+            # PiTrac takes its lens pictures from the camera feed, so the
+            # feed has to be showing that camera before it starts -- with
+            # nothing open it would try to open the camera a second way.
+            info = self.camera_view(camera)
+            deadline = time.monotonic() + 25
+            while info.get("state") == "opening" and time.monotonic() < deadline:
+                time.sleep(0.25)
+                info = self.camera_frame(0)[1]
+            if info.get("state") != "live":
+                raise ValueError(info.get("error") or "The camera did not open.")
+            return self.calibration.start_lens(camera)
+        if action == "stop-lens":
+            return self.calibration.stop(camera, "distortion")
+        if action in ("check-ball", "ball"):
+            # PiTrac opens the cameras itself for this, and refuses one that
+            # is being looked through.
+            self.stop_camera_view()
+            if action == "check-ball":
+                return self.calibration.check_ball(camera)
+            return self.calibration.start_ball(camera)
+        if action == "stop-ball":
+            return self.calibration.stop(camera, "ball")
+        raise ValueError("Unknown calibration step")
 
     def stop_camera_view(self) -> None:
         with self._camera_switch:
