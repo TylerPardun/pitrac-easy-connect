@@ -121,6 +121,9 @@ class PitracCalibration:
         self._ball_runs: Dict[int, threading.Thread] = {}
         self._ball_results: Dict[int, Dict[str, Any]] = {}
         self._ball_checks: Dict[int, Dict[str, Any]] = {}
+        #: The last full answer, kept for the one time PiTrac goes quiet on
+        #: purpose: see status().
+        self._last: Optional[Dict[str, Any]] = None
 
     def _base(self) -> str:
         base = self._base_url()
@@ -148,6 +151,18 @@ class PitracCalibration:
             strobe_run = self._get("/api/strobe-calibration/status")
             measuring = bool(self._get("/api/pitrac/status").get("is_running"))
         except ValueError as error:
+            # Working out a lens calibration takes PiTrac minutes, and its web
+            # server answers nothing until it is done. Found on the enclosure:
+            # the steps vanished behind "PiTrac did not answer" for all of it.
+            # What PiTrac last said is still true; say why it is quiet.
+            with self._lock:
+                last = self._last
+            if last is not None and any(
+                c["lens"]["running"] for c in last["cameras"].values()
+            ):
+                return dict(last, quiet=(
+                    "PiTrac is working out the lens calibration from its pictures. "
+                    "It answers nothing else until it finishes, which takes a few minutes."))
             return {"available": False, "message": str(error)}
 
         strobe_setup = setup.get("strobe") or {}
@@ -215,13 +230,16 @@ class PitracCalibration:
             }
         lenses = all(c["lens"]["calibrated"] for c in cameras.values())
         positions = all(c["position"]["calibrated"] for c in cameras.values())
-        return {
+        answer = {
             "available": True,
             "measuring": measuring,
             "strobe": strobe,
             "cameras": cameras,
             "complete": strobe["calibrated"] and lenses and positions,
         }
+        with self._lock:
+            self._last = answer
+        return answer
 
     # --- strobe --------------------------------------------------------------
 

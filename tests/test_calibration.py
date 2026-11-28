@@ -333,3 +333,45 @@ def test_a_message_is_shown_in_the_step_that_produced_it():
     script = _script()
     assert "CAL.noteFor===step" in script
     assert 'withNote(ballHtml,"ball")' in script
+
+
+def test_while_pitrac_works_out_a_lens_it_is_said_to_be_busy_not_gone():
+    """Found on the enclosure: PiTrac answers nothing for minutes while it
+    computes a lens calibration, and the steps vanished behind an error."""
+
+    running = {
+        "camera1": {"status": "idle"}, "camera2": {"status": "idle"},
+        "distortion": {"camera1": dict(IDLE_LENS, status="distortion_calibrating",
+                                       message="Processing calibration...", progress=85),
+                       "camera2": dict(IDLE_LENS)},
+    }
+    pitrac = Pitrac({("GET", "/api/calibration/status"): running})
+    calibration = _calibration(pitrac)
+    first = calibration.status()
+    pitrac.answers[("GET", "/api/setup/status")] = ValueError("PiTrac did not answer: timed out")
+    quiet = calibration.status()
+    assert quiet["available"] is True
+    assert "working out the lens calibration" in quiet["quiet"]
+    assert quiet["cameras"] == first["cameras"]
+
+
+def test_a_quiet_pitrac_with_nothing_running_is_just_unreachable():
+    pitrac = Pitrac()
+    calibration = _calibration(pitrac)
+    calibration.status()
+    pitrac.answers[("GET", "/api/setup/status")] = ValueError("PiTrac did not answer: timed out")
+    assert calibration.status() == {"available": False,
+                                    "message": "PiTrac did not answer: timed out"}
+
+
+def test_the_page_asks_one_question_at_a_time():
+    script = _script()
+    assert "CAL.asking" in script and "finally{ CAL.asking=false; }" in script
+    assert "data.quiet" in script
+
+
+def test_a_rejected_retry_says_the_earlier_calibration_is_kept():
+    """On the enclosure camera 1's retry was rejected (1.34 px) and PiTrac kept
+    the first result; "Calibrated" beside "quality too low" read as both."""
+
+    assert "the earlier calibration is still in use" in _script()

@@ -1942,12 +1942,16 @@ function camAdvice(brightness, number){
 // PiTrac's three steps (calibration.py), read once a second and a half while
 // the Cameras tab is open. Everything shown comes from PiTrac and is escaped.
 
-const CAL={data:null, busy:"", note:"", noteBad:false, noteFor:""};
+const CAL={data:null, busy:"", note:"", noteBad:false, noteFor:"", asking:false};
 
 async function calRefresh(){
-  if(pane!=="cameras" || document.hidden) return;
+  // One question at a time: while PiTrac is slow to answer, asking again
+  // every second and a half only queues more work for it.
+  if(pane!=="cameras" || document.hidden || CAL.asking) return;
+  CAL.asking=true;
   try{ CAL.data=await api("/api/calibration-status"); }
   catch(error){ CAL.data={available:false, message:error.message}; }
+  finally{ CAL.asking=false; }
   renderCal();
 }
 
@@ -2012,9 +2016,11 @@ function renderCal(){
     host.className="empty"; host.textContent=(data&&data.message)||"Checking PiTrac…"; return;
   }
   host.className="";
-  const busy=!!CAL.busy;
+  const busy=!!CAL.busy || !!data.quiet;
   const dis=(extra)=>(busy||extra)?" disabled":"";
-  $("calMeasuring").innerHTML = data.measuring
+  $("calMeasuring").innerHTML = data.quiet
+    ? `<div class="calstep"><h4>PiTrac is busy</h4><p>${esc(data.quiet)}</p></div>`
+    : data.measuring
     ? `<div class="calstep"><h4>PiTrac is measuring shots
          <button class="quiet" data-cal="stop-measuring"${dis()}>Stop PiTrac</button></h4>
        <p>Calibration needs PiTrac stopped. Start it again from its dashboard when you are done.</p></div>`
@@ -2057,7 +2063,8 @@ function renderCal(){
         ? `<button class="quiet" data-cal="stop-lens" data-camera="${esc(n)}"${dis()}>Stop</button>`
         : `<button data-cal="lens" data-camera="${esc(n)}"${dis(data.measuring)}>${lens.calibrated?"Calibrate again":"Calibrate camera "+n}</button>`}</div>
       ${lens.running ? renderLensRun(run) : ""}
-      ${!lens.running && (failed || run.status==="completed") && run.message ? `<div class="calrun${failed?" calbad":""}">${esc(run.message)}</div>` : ""}
+      ${!lens.running && (failed || run.status==="completed") && run.message ? `<div class="calrun${failed?" calbad":""}">${esc(run.message)}${
+        failed && lens.calibrated ? " This try was not saved; the earlier calibration is still in use." : ""}</div>` : ""}
     </div>`;
   });
   lensHtml+="</div>";
