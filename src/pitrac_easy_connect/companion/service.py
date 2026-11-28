@@ -280,7 +280,8 @@ class CompanionService:
         #: The camera being opened while a switch is under way, so a page
         #: asking meanwhile hears "opening camera 2", not "stopped".
         self._camera_opening: Optional[int] = None
-        self.calibration = PitracCalibration(self._linked_dashboard_url)
+        self.calibration = PitracCalibration(self._linked_dashboard_url,
+                                             enclosure=self.command)
         self._was_linked = False
         #: What the enclosure was last told, to know when that stops being true.
         self._reported_simulator: Optional[Dict[str, Any]] = None

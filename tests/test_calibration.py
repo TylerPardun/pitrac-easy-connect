@@ -380,3 +380,65 @@ def test_a_rejected_retry_says_the_earlier_calibration_is_kept():
     the first result; "Calibrated" beside "quality too low" read as both."""
 
     assert "the earlier calibration is still in use" in _script()
+
+
+# --- the ball check, read from the enclosure ------------------------------
+
+TIMED_OUT = ValueError("Calibration timed out after 30 seconds")
+
+
+def _checking(pitrac_answer, enclosure_answer):
+    pitrac = Pitrac({("POST", "/api/calibration/ball-location/camera1"): pitrac_answer})
+    asked = []
+
+    def enclosure(name, arguments):
+        asked.append(name)
+        if isinstance(enclosure_answer, Exception):
+            raise enclosure_answer
+        return enclosure_answer
+
+    return PitracCalibration(lambda: BASE, request=pitrac, enclosure=enclosure), asked
+
+
+def test_a_timed_out_check_is_answered_from_pitracs_log():
+    """The real enclosure: found five times a second, reported as a timeout."""
+
+    calibration, asked = _checking(
+        {"status": "error", "message": "Calibration timed out after 30 seconds"},
+        {"checked": True, "found": True, "seen": 137,
+         "position": {"x": 0.0156, "y": -0.2517, "z": 0.5371}, "radiusPixels": 60.5})
+    result = calibration.check_ball(1)
+    assert asked == ["ballCheckResult"]
+    assert result["found"] is True and result["seen"] == 137
+    assert result["position"] == {"forwardCm": 53.7, "sideCm": 1.6, "belowCm": 25.2}
+
+
+def test_a_check_that_saw_nothing_is_not_found():
+    calibration, _ = _checking(
+        {"status": "error", "message": "Calibration timed out after 30 seconds"},
+        {"checked": True, "found": False, "seen": 0})
+    assert calibration.check_ball(1) == {"found": False, "seen": 0}
+
+
+def test_an_enclosure_that_cannot_read_the_log_leaves_pitracs_answer():
+    """An enclosure before 0.10.8 does not know the command."""
+
+    calibration, _ = _checking(
+        {"status": "error", "message": "Calibration timed out after 30 seconds"},
+        RuntimeError("Unknown request: ballCheckResult"))
+    with pytest.raises(ValueError, match="timed out"):
+        calibration.check_ball(1)
+
+
+def test_a_real_refusal_is_not_papered_over_by_an_old_log():
+    calibration, asked = _checking(
+        {"status": "error", "message": "Stop PiTrac before calibrating"},
+        {"checked": True, "found": True, "seen": 5})
+    with pytest.raises(ValueError, match="Stop PiTrac"):
+        calibration.check_ball(1)
+    assert asked == []
+
+
+def test_the_page_says_where_the_ball_was_seen():
+    script = _script()
+    assert "cm in front of it" in script and "result.position.forwardCm" in script

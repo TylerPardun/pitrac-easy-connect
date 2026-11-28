@@ -46,6 +46,19 @@ IMAGES_DIR = Path(
 )
 
 #: Only these are offered as shot images.
+#: What PiTrac's measuring program writes each time it sees a ball while
+#: looking for one (pitrac_lm --system_mode=cameraN_ball_location). The values
+#: are metres, whatever the label says: 0.535 is the ball 53.5 cm out.
+FOUND_BALL = re.compile(
+    r"Found Ball - \(X, Y, Z\) \(in cm\): (-?[\d.]+), (-?[\d.]+), (-?[\d.]+)\. Radius: ([\d.]+)"
+)
+#: How a ball check's log announces itself; a shot or calibration log does not.
+BALL_CHECK_MODE = "Running in kCamera1BallLocation or kCamera2BallLocation mode"
+#: A ball check runs for PiTrac's 30 seconds; its log is read straight after.
+BALL_CHECK_RECENT_SECONDS = 150.0
+#: Far more than a 30-second check writes (about 200 kB), so reading stays bounded.
+BALL_CHECK_MAX_BYTES = 8 * 1024 * 1024
+
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
 
 #: A deliberately narrow filename, checked before it is ever put in a URL.
@@ -254,6 +267,47 @@ class PitracInstallation:
         skipped = self.api.import_config(sections)
         self.invalidate()
         return skipped
+
+    def ball_check_result(self, now: Optional[float] = None,
+                          within_seconds: float = BALL_CHECK_RECENT_SECONDS) -> Dict[str, Any]:
+        """What PiTrac's last ball check saw, read from its own log.
+
+        PiTrac's check cannot say: in the revision Easy-Connect is tested on, it
+        looks for a ball until it is stopped, and its web server stops it at 30
+        seconds and reports a timeout -- and the line its reader looks for
+        ("ball found") is not the one the program writes ("Found Ball"). Seen
+        on a real enclosure: a ball found five times a second, reported as a
+        timeout. The log has the answer, so it is read here.
+        """
+
+        now = time.time() if now is None else now
+        logs = self.config_dir.parent / "logs"
+        try:
+            candidates = sorted(
+                (p for p in logs.glob("test_*.log") if p.is_file()),
+                key=lambda p: p.stat().st_mtime, reverse=True,
+            )
+        except OSError:
+            candidates = []
+        for path in candidates[:6]:
+            try:
+                if now - path.stat().st_mtime > within_seconds:
+                    break
+                with open(path, "rb") as handle:
+                    text = handle.read(BALL_CHECK_MAX_BYTES).decode("utf-8", "replace")
+            except OSError:
+                continue
+            if BALL_CHECK_MODE not in text:
+                continue
+            seen = FOUND_BALL.findall(text)
+            result: Dict[str, Any] = {"checked": True, "found": bool(seen), "seen": len(seen),
+                                      "log": path.name}
+            if seen:
+                x, y, z, radius = (float(v) for v in seen[-1])
+                result["position"] = {"x": x, "y": y, "z": z}
+                result["radiusPixels"] = radius
+            return result
+        return {"checked": False}
 
     def recent_images(self, limit: int = 12) -> List[Dict[str, Any]]:
         """The most recent shot images PiTrac has written, newest first.

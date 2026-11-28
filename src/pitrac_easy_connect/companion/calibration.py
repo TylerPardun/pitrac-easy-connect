@@ -105,9 +105,12 @@ class PitracCalibration:
     """Calibration for whichever PiTrac the app is connected to."""
 
     def __init__(self, base_url: Callable[[], str],
-                 request: Callable[..., Dict[str, Any]] = _request) -> None:
+                 request: Callable[..., Dict[str, Any]] = _request,
+                 enclosure: Optional[Callable[[str, Dict[str, Any]], Dict[str, Any]]] = None) -> None:
         self._base_url = base_url
         self._request = request
+        #: Asks Easy-Connect on the enclosure; see check_ball().
+        self._enclosure = enclosure
         self._lock = threading.Lock()
         self._led_type = "v3"
         #: The last strobe reading taken from here, this session.
@@ -295,10 +298,42 @@ class PitracCalibration:
     # --- ball ---------------------------------------------------------------
 
     def check_ball(self, camera: Any) -> Dict[str, Any]:
+        """Whether PiTrac can see a ball with this camera, and where.
+
+        PiTrac's own answer cannot be relied on: its check looks until it is
+        stopped (at 30 seconds, reported as a timeout), and its reader looks
+        for wording the program does not write. The enclosure reads the check's
+        log instead (PitracInstallation.ball_check_result). An enclosure too
+        old to do that leaves PiTrac's own answer, as before.
+        """
+
         number = _camera(camera)
-        answer = _refused(self._post("/api/calibration/ball-location/camera{}".format(number),
-                                     {}, timeout=BALL_CHECK_TIMEOUT_SECONDS))
-        found = {"found": bool(answer.get("ball_found")), "info": answer.get("ball_info")}
+        refusal: Optional[ValueError] = None
+        try:
+            answer = _refused(self._post("/api/calibration/ball-location/camera{}".format(number),
+                                         {}, timeout=BALL_CHECK_TIMEOUT_SECONDS))
+        except ValueError as error:
+            answer, refusal = {}, error
+        found: Optional[Dict[str, Any]] = None
+        if self._enclosure is not None and not (refusal and "timed out" not in str(refusal)):
+            try:
+                seen = self._enclosure("ballCheckResult", {})
+            except Exception:
+                seen = {}
+            if seen.get("checked"):
+                found = {"found": bool(seen.get("found")), "seen": int(seen.get("seen") or 0)}
+                position = seen.get("position") or {}
+                if found["found"] and position:
+                    found["position"] = {
+                        "forwardCm": round(100 * float(position.get("z", 0)), 1),
+                        "sideCm": round(100 * float(position.get("x", 0)), 1),
+                        "belowCm": round(-100 * float(position.get("y", 0)), 1),
+                    }
+                    found["radiusPixels"] = seen.get("radiusPixels")
+        if found is None:
+            if refusal is not None:
+                raise refusal
+            found = {"found": bool(answer.get("ball_found")), "info": answer.get("ball_info")}
         with self._lock:
             self._ball_checks[number] = found
         return found

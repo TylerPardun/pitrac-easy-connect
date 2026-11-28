@@ -1965,8 +1965,12 @@ async function calDo(action, camera, extra){
     if(action==="ball" || action==="check-ball") camLetGo("Camera released for PiTrac's ball calibration.");
     const result=await api("/api/calibration", Object.assign({action:action, camera:camera}, extra||{}));
     if(action==="check-ball") CAL.note = result.found
-      ? "PiTrac found the ball for camera "+camera+"."
-      : "PiTrac did not find a ball for camera "+camera+". Check it is on the right spot and well lit.";
+      ? "PiTrac found the ball for camera "+camera+(result.position
+          ? ", "+result.position.forwardCm+" cm in front of it and "+result.position.belowCm+" cm below"
+            + (result.seen ? " (seen "+result.seen+" times)" : "")
+          : "")+"."
+      : "PiTrac did not find a ball for camera "+camera+". Check it is on the right spot, in the "
+        + "live view, and well lit.";
     if(action==="measure-strobe") CAL.note = result.text || ("The strobe LEDs drew "+result.current+" A.");
     CAL.noteBad = (action==="check-ball" && !result.found) || (action==="measure-strobe" && result.ok===false);
   }catch(error){
@@ -2074,7 +2078,7 @@ function renderCal(){
       [1,2].filter(n=>data.cameras["camera"+n].position.calibrated).length+" of 2 done")}</h4>
     <p>Needs PiTrac's calibration rig in front of the enclosure, and the infrared filter back on
       camera 2. Camera 1: one ball on the floor at the Ball 1 spot. Camera 2: one ball at the Ball 2
-      spot on the rig, in mid-air. Check the ball first; calibrating takes up to a minute for camera 1
+      spot on the rig, in mid-air. Check the ball first (PiTrac looks for 30 seconds); calibrating takes up to a minute for camera 1
       and two for camera 2. Camera 2 sees the ball by the strobe's light, so it waits for a
       calibrated strobe; camera 1 does not.</p>`;
   [1,2].forEach(n=>{

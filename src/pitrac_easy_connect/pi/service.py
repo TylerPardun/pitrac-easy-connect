@@ -673,6 +673,7 @@ class PiService:
             "installModels": lambda a: self._install_models(a),
             "prepareForNewOwner": lambda a: self._prepare_for_new_owner(a),
             "restartPitrac": lambda a: self._restart_pitrac(),
+            "ballCheckResult": lambda a: self.pitrac.ball_check_result(),
             "reboot": lambda a: self._reboot(),
             "shutdown": lambda a: self._shutdown(),
             "ownerCard": lambda a: {"text": self.identity.owner_card()},
