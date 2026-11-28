@@ -2075,7 +2075,8 @@ function renderCal(){
     <p>Needs PiTrac's calibration rig in front of the enclosure, and the infrared filter back on
       camera 2. Camera 1: one ball on the floor at the Ball 1 spot. Camera 2: one ball at the Ball 2
       spot on the rig, in mid-air. Check the ball first; calibrating takes up to a minute for camera 1
-      and two for camera 2. The strobe must be calibrated.</p>`;
+      and two for camera 2. Camera 2 sees the ball by the strobe's light, so it waits for a
+      calibrated strobe; camera 1 does not.</p>`;
   [1,2].forEach(n=>{
     const pos=data.cameras["camera"+n].position, run=pos.run||{}, result=pos.result;
     const failed=(result && result.ok===false) || run.status==="failed" || run.status==="error";
@@ -2084,7 +2085,7 @@ function renderCal(){
       <div class="acts">${pos.running
         ? `<button class="quiet" data-cal="stop-ball" data-camera="${esc(n)}"${dis()}>Stop</button>`
         : `<button class="quiet" data-cal="check-ball" data-camera="${esc(n)}"${dis(data.measuring)}>Check the ball</button>
-           <button data-cal="ball" data-camera="${esc(n)}"${dis(data.measuring || !strobe.calibrated)}>${pos.calibrated?"Calibrate again":"Calibrate camera "+n}</button>`}</div>
+           <button data-cal="ball" data-camera="${esc(n)}"${dis(data.measuring || (n===2 && !strobe.calibrated))}>${pos.calibrated?"Calibrate again":"Calibrate camera "+n}</button>`}</div>
       ${pos.running && run.message ? `<div class="calrun">${esc(run.message)}</div>` : ""}
       ${!pos.running && result && result.message ? `<div class="calrun${result.ok?"":" calbad"}">${esc(result.message)}</div>` : ""}
     </div>`;

@@ -313,8 +313,13 @@ def test_the_page_follows_pitracs_order_and_says_what_each_step_needs():
         assert words in script, words
 
 
-def test_ball_calibration_waits_for_a_calibrated_strobe():
-    assert "data.measuring || !strobe.calibrated" in _script()
+def test_only_camera_2s_ball_calibration_waits_for_the_strobe():
+    """PiTrac pulses the strobe only for camera 2's ball steps (pulse_strobe.cpp:
+    kCamera2AutoCalibrate, kCamera2BallLocation); camera 1 sees by room light."""
+
+    script = _script()
+    assert "data.measuring || (n===2 && !strobe.calibrated)" in script
+    assert "data.measuring || !strobe.calibrated" not in script
 
 
 def test_the_strobe_asks_before_it_flashes():
