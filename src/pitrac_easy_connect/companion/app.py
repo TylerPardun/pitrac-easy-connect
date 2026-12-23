@@ -107,8 +107,22 @@ def relaunch_arguments_for(args) -> list:
     return relaunch_arguments
 
 
+def _with_token_attached(argv: list) -> list:
+    """Join the restart token to its flag, so one starting with a dash is read.
+
+    The updater doing the restarting is the *previous* version, and those
+    before 0.10.9 made tokens that could.
+    """
+
+    flag = "--post-update-token"
+    if flag not in argv[:-1]:
+        return argv
+    at = argv.index(flag)
+    return [*argv[:at], "{}={}".format(flag, argv[at + 1]), *argv[at + 2:]]
+
+
 def main(argv=None) -> int:
-    argv = list(sys.argv[1:] if argv is None else argv)
+    argv = _with_token_attached(list(sys.argv[1:] if argv is None else argv))
     args = build_parser().parse_args(argv)
     try:
         runtime_version = _runtime_version(args)

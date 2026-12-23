@@ -713,7 +713,11 @@ def prepare_transaction(*, archive_path: Path, staged: InstalledApp, install_roo
         "previousInstallPath": str(_resolved(previous)), "brokenInstallPath": str(_resolved(broken)),
         "resultFilePath": str(_resolved(tx_root / "result.json")),
         "restartAcknowledgementPath": str(_resolved(tx_root / "restart-ack.json")),
-        "helperPath": str(_resolved(independent)), "restartToken": secrets.token_urlsafe(32),
+        "helperPath": str(_resolved(independent)),
+        # Hex, because it goes on a command line: one in 64 of the URL-safe
+        # kind starts with a dash, was read as an option, and that update
+        # failed and was undone.
+        "restartToken": secrets.token_hex(32),
         "relaunchArguments": [str(value) for value in (relaunch_arguments or [])],
         "phase": "prepared", "createdAt": time.time(), "updatedAt": time.time(),
     }

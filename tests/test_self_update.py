@@ -833,3 +833,21 @@ def test_the_install_step_accepts_every_option_the_app_relaunches_with(tmp_path,
         journal["relaunchArguments"] = arguments
         su._write_journal(journal_path, journal)
         assert su.load_journal(journal_path)["relaunchArguments"] == arguments
+
+
+@pytest.mark.parametrize("token", ["-starts-with-a-dash", "--version", "ordinary"])
+def test_a_restart_token_is_read_whatever_it_starts_with(token):
+    """Seen in the 0.10.9 release build: the updated app would not start."""
+
+    from pitrac_easy_connect.companion import app
+
+    argv = app._with_token_attached(
+        ["--post-update-journal", "j.json", "--post-update-token", token, "--headless"])
+    args = app.build_parser().parse_args(argv)
+    assert args.post_update_token == token and args.headless
+    assert app._with_token_attached(["--headless"]) == ["--headless"]
+
+
+def test_restart_tokens_never_look_like_an_option():
+    source = Path(su.__file__).read_text(encoding="utf-8")
+    assert '"restartToken": secrets.token_hex(32)' in source
