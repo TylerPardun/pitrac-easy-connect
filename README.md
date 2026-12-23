@@ -17,7 +17,7 @@ includes PiTrac's dashboard, shot history, and a practice range.
 
 A short guide walks you through the first setup. If you move the enclosure to another home, you only need to choose the new Wi-Fi network. You do not need to reconfigure PiTrac.
 
-- **Version:** 0.10.8
+- **Version:** 0.10.9
 - **License:** [MIT](LICENSE)
 
 ![The practice range](media/range.png)
@@ -162,9 +162,9 @@ On the Pi:
 
 ```bash
 cd ~
-curl -L -o easy-connect.tar.gz https://github.com/TylerPardun/pitrac-easy-connect/archive/refs/tags/v0.10.8.tar.gz
+curl -L -o easy-connect.tar.gz https://github.com/TylerPardun/pitrac-easy-connect/archive/refs/tags/v0.10.9.tar.gz
 tar -xzf easy-connect.tar.gz
-cd pitrac-easy-connect-0.10.8
+cd pitrac-easy-connect-0.10.9
 sudo bash packaging/pi/install.sh
 ```
 
@@ -243,6 +243,11 @@ Wi-Fi is set up in the app too. A new enclosure, or one somewhere new, makes a
 Wi-Fi network of its own. Join it from your computer's Wi-Fi menu with the
 password on the owner card, and the app asks which network to use. A phone can do
 the same at `http://10.42.0.1` if there is no computer to hand.
+
+**Switching off.** Use **Home → Device settings → Shut down PiTrac safely**, or
+press the Pi's power button once, and wait for its light to change before
+cutting the power. The enclosure keeps its own copy of the Wi-Fi networks it has
+been on, so one lost to a power cut is put back at the next start.
 
 Open the app, find the enclosure, choose how to play, and play. A simulator adds
 two steps: opening it, and one shot to make sure. The guide does not appear again after
