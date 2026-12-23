@@ -245,8 +245,9 @@ password on the owner card, and the app asks which network to use. A phone can d
 the same at `http://10.42.0.1` if there is no computer to hand.
 
 **Switching off.** Use **Home → Device settings → Shut down PiTrac safely**, or
-press the Pi's power button once, and wait for its light to change before
-cutting the power. The enclosure keeps its own copy of the Wi-Fi networks it has
+press the Pi's power button: once, or twice about two seconds apart if the Pi
+runs a desktop. Wait for its light to turn solid red before cutting the power.
+The enclosure keeps its own copy of the Wi-Fi networks it has
 been on, so one lost to a power cut is put back at the next start.
 
 Open the app, find the enclosure, choose how to play, and play. A simulator adds
