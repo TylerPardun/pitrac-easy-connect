@@ -61,6 +61,11 @@ not encrypted" below for what an eavesdropper can still read.
   refuses others until its owner opens a short window.
 - The setup hotspot is never open and its password is unique per enclosure.
 - Secrets are stored root-owned and mode `0600`.
+- The enclosure keeps its own copy of the Wi-Fi networks it has been on, passwords
+  included, in `/var/lib/pitrac-easy-connect/wifi-copies.json`, so that a power
+  cut cannot leave it with none. It is as private as NetworkManager's own files,
+  is never sent anywhere or put in a backup, and forgetting the Wi-Fi networks
+  erases it.
 - No route on either page runs a shell command, and no Wi-Fi password can be
   read back out.
 

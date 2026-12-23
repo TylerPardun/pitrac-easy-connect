@@ -234,6 +234,18 @@ class PiBackend:
 
         raise NotImplementedError
 
+    def saved_credentials(self, profile: str) -> Optional[Dict[str, object]]:
+        """What it takes to join ``profile`` again, if its file is ever lost.
+
+        ``ssid``, ``password`` (empty for an open network), ``hidden`` and
+        ``wpa3``. ``None`` for anything that could not be put back from those.
+        """
+
+        return None
+
+    def flush(self) -> None:
+        """Make sure everything written so far is on the card."""
+
     def hotspot_clients(self) -> Optional[int]:
         """How many devices are on the setup hotspot, or ``None`` if unknown."""
 

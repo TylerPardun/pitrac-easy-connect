@@ -10,6 +10,7 @@ from .. import __version__
 from ..common import jsontext
 from ..common import discovery, updates
 from ..models import Simulator
+from . import nearby
 from .service import CompanionService
 from .web import CompanionHTTPServer
 
@@ -153,6 +154,7 @@ def main(argv=None) -> int:
         desktop_relaunch_arguments=relaunch_arguments,
         version=runtime_version,
         updates_published=updates.PUBLISHED,
+        wifi_in_range=nearby.network_in_range,
         # Updates install themselves; there is no button for them. Except in
         # the packaged update smoke, which drives every step by hand to prove
         # the machinery and must not be raced by it.

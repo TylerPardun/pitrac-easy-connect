@@ -132,13 +132,13 @@ def test_nothing_else_is_clickable_until_the_enclosure_is_found():
     and no internet.
 
     The line is now drawn where there is something worth reaching: once the
-    enclosure has connected. Advanced is unchanged.
+    enclosure has connected. Device settings follow the same line.
     """
 
     render = PAGE.split("function render(data){")[1].split("function doAction(")[0]
     assert 'const gated = guiding && !beenHere' in render
     assert '$("tabs").classList.toggle("hidden", gated)' in render
-    assert 'classList.toggle("hidden", guiding || !data.pairedEnclosures.length)' in render
+    assert '(guiding && !(data.link && data.link.connected))' in render
 
 
 def test_the_tabs_stay_once_the_enclosure_has_been_seen():

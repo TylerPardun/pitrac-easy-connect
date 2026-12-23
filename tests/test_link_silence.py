@@ -75,3 +75,32 @@ def test_a_quiet_link_is_kept_while_pings_arrive():
                 raise TimeoutError
 
     c._pump(Pinging())  # returns because of _stop, not a LinkError
+
+
+def test_silence_while_joining_a_network_means_it_has_moved():
+    """Waiting the command out took as long as PiTrac waits to be followed."""
+
+    c = client()
+    c.connected, c._stream = True, SilentStream()
+    outcome = {}
+
+    def ask():
+        outcome["answer"] = c.call("joinNetwork", {}, timeout=30)
+
+    asking = threading.Thread(target=ask, daemon=True)
+    asking.start()
+    while not c._pending_commands:
+        time.sleep(0.01)
+    began = time.monotonic()
+    with pytest.raises(link.LinkError):
+        c._pump(c._stream)
+    c._mark_disconnected()
+    asking.join(2)
+    assert outcome == {"answer": None} and time.monotonic() - began < 2
+
+
+def test_only_what_pitrac_answers_pings_through_may_be_cut_short():
+    from pitrac_easy_connect.companion.link_client import MOVES_AWAY
+    from pitrac_easy_connect.pi.service import SLOW_COMMANDS
+
+    assert MOVES_AWAY <= SLOW_COMMANDS

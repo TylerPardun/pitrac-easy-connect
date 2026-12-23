@@ -250,6 +250,26 @@ class SimulatedPi(PiBackend):
         prefix = "netplan-wlan0-"
         return profile[len(prefix):] if profile.startswith(prefix) else ""
 
+    def saved_credentials(self, profile: str) -> Optional[Dict[str, object]]:
+        ssid = self.ssid_of(profile)
+        access_point = self._find(ssid)
+        with self._lock:
+            ours = self._profiles.get(profile)
+            secret = self._secrets.get(profile)
+        if ours is None:
+            if not ssid or access_point is None:
+                return None
+            ours, secret = access_point, access_point.password
+        return {"ssid": ssid, "password": secret or "", "hidden": ours.hidden, "wpa3": False}
+
+    def lose_saved_networks(self) -> None:
+        """What a power cut does to files that had not reached the card."""
+
+        with self._lock:
+            self._profiles.clear()
+            self._secrets.clear()
+            self._preexisting_ssids.clear()
+
     def hotspot_clients(self) -> Optional[int]:
         return self.stations
 

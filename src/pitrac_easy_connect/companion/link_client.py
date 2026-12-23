@@ -36,6 +36,11 @@ RECONNECT_SECONDS = 3.0
 #: enclosure that had restarted as "connected now", with its old checks, until
 #: something was sent to it.
 SILENCE_SECONDS = 10.0
+#: Asking for one of these takes PiTrac off the network the answer would come
+#: back over, and it goes on pinging for as long as it has not. So silence
+#: during one means it has moved. Waiting out the command instead took as long
+#: as PiTrac waits to be followed: it had joined, nobody came, and it undid it.
+MOVES_AWAY = {"joinNetwork"}
 CONNECT_TIMEOUT = 5.0
 HANDSHAKE_TIMEOUT = 10.0
 
@@ -99,6 +104,8 @@ class CompanionLinkClient:
         self._stream: Optional[link.FrameStream] = None
         self._device: Dict[str, Any] = {}
         self._pending_commands: Dict[int, Any] = {}
+        #: Which of those are in MOVES_AWAY.
+        self._moving: set = set()
         self._command_id = 0
         self.connected = False
         self.last_error: Optional[Dict[str, str]] = None
@@ -306,7 +313,7 @@ class CompanionLinkClient:
                     # A command can keep the enclosure busy -- and quiet --
                     # for longer (downloading an update); its own timeout
                     # covers that, so silence only counts with none waiting.
-                    waiting = bool(self._pending_commands)
+                    waiting = bool(set(self._pending_commands) - self._moving)
                 if not waiting and time.monotonic() - last_heard > self.silence_seconds:
                     raise link.LinkError("PiTrac stopped answering")
                 continue
@@ -390,6 +397,8 @@ class CompanionLinkClient:
             event = threading.Event()
             slot: list = []
             self._pending_commands[request_id] = (event, slot)
+            if name in MOVES_AWAY:
+                self._moving.add(request_id)
 
         try:
             stream.send(link.command(request_id, name, arguments))

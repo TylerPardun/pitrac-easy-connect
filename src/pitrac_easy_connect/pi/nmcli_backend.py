@@ -446,6 +446,45 @@ class NmcliBackend(PiBackend):
     def ssid_of(self, profile: str) -> str:
         return self._profile_ssid(profile)
 
+    def saved_credentials(self, profile: str) -> Optional[Dict[str, object]]:
+        security = "802-11-wireless-security."
+        try:
+            # One field to a line and nothing escaped, so a password is read
+            # exactly as it is. It comes back over a pipe: only what nmcli is
+            # *given* can be read by anyone else.
+            result = self._nmcli(
+                "-e", "no", "-m", "multiline", "-t", "-s",
+                "-f", ",".join([
+                    "802-11-wireless.ssid", "802-11-wireless.hidden", "802-11-wireless.mode",
+                    security + "key-mgmt", security + "psk",
+                ]),
+                "con", "show", profile, timeout=15,
+            )
+        except BackendError:
+            return None
+        values: Dict[str, str] = {}
+        for line in (result.stdout or "").splitlines():
+            name, _, value = line.partition(":")
+            values[name] = value
+        ssid = values.get("802-11-wireless.ssid", "")
+        management = values.get(security + "key-mgmt", "")
+        password = values.get(security + "psk", "")
+        if not ssid or values.get("802-11-wireless.mode") == "ap":
+            return None
+        if management not in ("", "wpa-psk", "sae") or bool(management) != bool(password):
+            return None
+        return {
+            "ssid": ssid, "password": password,
+            "hidden": values.get("802-11-wireless.hidden") == "yes",
+            "wpa3": management == "sae",
+        }
+
+    def flush(self) -> None:
+        # NetworkManager and netplan write their files without waiting for the
+        # card. Power lost in the next half minute left them empty, and an
+        # enclosure that had been online for months with no Wi-Fi at all.
+        os.sync()
+
     def hotspot_clients(self) -> Optional[int]:
         iw = find_tool("iw")
         if iw is None:

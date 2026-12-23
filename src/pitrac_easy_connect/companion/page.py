@@ -724,13 +724,24 @@ function modeNote(data, value){
   const mode=(data.playModes||[]).find(m=>m.value===value);
   return (mode && mode.note) || "";
 }
+//: On, and well, and not somewhere this computer can reach it. Saying only that
+//: it could not be found sent people looking for a fault that was not there.
+function ownWifiView(data, step){
+  const name="PiTrac-"+data.activeDeviceId;
+  return {step:step, dot:"bad", head:"PiTrac is not on your Wi-Fi",
+    sub:"It is switched on, but using its own Wi-Fi, "+name+".",
+    why:"Open the Wi-Fi menu on this computer and join "+name+", using the password on the owner card. "+
+      "Then come back here: Easy-Connect connects by itself and asks which Wi-Fi to use.",
+    actions:[{label:"Search again", id:"find", primary:true}], find:true};
+}
+
 let wizard={started:false, simPicked:false, reachedEnclosure:false};
 
 const CANNOT_FIND=`<ol>
   <li>Check the Raspberry Pi has power and its light is on.</li>
   <li>Give it two minutes after switching on. It is slower than a phone.</li>
-  <li>If this is its first time, or it is somewhere new, it makes a Wi-Fi network
-      of its own. Open the Wi-Fi menu on this computer and join the one called
+  <li>If this is its first time, it is somewhere new, or it cannot get onto your Wi-Fi,
+      it makes a Wi-Fi network of its own. Open the Wi-Fi menu on this computer and join the one called
       <strong id="setupName">PiTrac-</strong>, using the password on the owner card.</li>
   <li>Come back here. It connects by itself, and asks which Wi-Fi to use.</li>
 </ol>`;
@@ -748,6 +759,7 @@ function wizardView(data){
   const network=wifiView(data);
   if(network) return network;
 
+  if(!linked && data.onSetupWifi) return ownWifiView(data, "find");
   if(!linked) return {step:"find",
     dot:"busy", head:"Find your PiTrac", sub:"",
     why:"It needs to be powered on and on this same Wi-Fi.",
@@ -833,13 +845,15 @@ function wifiView(data){
 
   if(WIFI.stage==="wait"){
     const left=Math.max(0, Math.round((WIFI.until-Date.now())/1000));
-    if(!linked) WIFI.dropped=true;
+    if(!linked){ WIFI.dropped=true; WIFI.backAt=0; }
+    else if(WIFI.dropped && !WIFI.backAt) WIFI.backAt=Date.now();
     // Until the connection has gone and come back, what is known about where
-    // PiTrac is was true before it moved.
-    const since=WIFI.dropped || left<110;
+    // PiTrac is was true before it moved. Its first report takes a moment.
+    const since=WIFI.dropped ? linked && Date.now()-WIFI.backAt>6000 : left<110;
+    const elsewhere=setup || (net.connection && net.connection.ssid!==WIFI.ssid && !net.awaitingConfirmation);
     if(linked && !setup && net.connection && net.connection.ssid===WIFI.ssid && !net.awaitingConfirmation){ closeWifi(); }
-    else if(linked && setup && since){
-      // It is back on its own signal, which only happens when it did not work.
+    else if(linked && elsewhere && since){
+      // It is back where it was, which only happens when it did not work.
       WIFI.error=net.lastError||{failed:name+" could not be reached on "+WIFI.ssid+"."};
       WIFI.stage=null; WIFI.networks=null; WIFI.chosen=null;
     }else if(left===0 && !linked && WIFI.until && Date.now()-WIFI.until>45000){
@@ -940,10 +954,10 @@ function renderWifi(view){
 }
 
 async function joinWifi(ssid, password, hidden){
-  const before=onSetupSignal(status);
+  const before=!!(status.link && status.link.connected);
   Object.assign(WIFI,{stage:"joining", ssid:ssid, error:null});
   render(status);
-  const waiting=()=>Object.assign(WIFI,{stage:"wait", dropped:false, until:Date.now()+150000});
+  const waiting=()=>Object.assign(WIFI,{stage:"wait", dropped:false, backAt:0, until:Date.now()+150000});
   try{
     const result=await api("/api/enclosure",{command:"joinNetwork",
       arguments:{ssid:ssid, password:password, hidden:hidden}});
@@ -1119,11 +1133,12 @@ function present(data){
   const network=wifiView(data);
   if(network) return network;
 
+  if(!linked && data.onSetupWifi) return ownWifiView(data);
   if(!linked) return {
     dot:"busy", head:"Looking for PiTrac", sub:"",
     why:"Check PiTrac has power and is on this network.",
     actions:[{label:"Search again", id:"find", primary:false}], find:true,
-    help:{title:"It is somewhere new", body:CANNOT_FIND}};
+    help:{title:"I cannot find it", body:CANNOT_FIND}};
 
   const name=(data.link.device&&data.link.device.displayName)||"PiTrac";
 
@@ -1188,6 +1203,8 @@ function render(data){
   // it sat under "PiTrac EYEZ · connected now" for good.
   if(data.link && data.link.connected && !busy && !asking() && $("err").dataset.from==="search")
     showError(null);
+  // Nor is it "not found" once it is known to be on its own Wi-Fi.
+  if(data.onSetupWifi && !busy && !asking() && $("err").dataset.from==="search") showError(null);
   const pairingHost=guiding || !(data.link && data.link.connected) ? $("askBox").parentElement : $("adv").querySelector(".advbody");
   if($("knownPis").parentElement!==pairingHost) pairingHost.appendChild($("knownPis"));
   if(!data.link || !data.link.connected) cameraDevice=null;
@@ -1229,9 +1246,11 @@ function render(data){
 
   renderUpdate(data.update);
   if(pane==="shots"){ renderShots(data.shotLog); renderImages(data.enclosure); }
-  // Nothing else is offered while the wizard is running. Somewhere to wander
-  // off to is the thing that makes a first run confusing.
-  $("adv").classList.toggle("hidden", guiding || !data.pairedEnclosures.length);
+  // During setup only once PiTrac is connected. It used to be hidden for all of
+  // it, and setup lasts until the cameras are calibrated: days with no way to
+  // shut PiTrac down safely, so people pulled the plug.
+  $("adv").classList.toggle("hidden", !data.pairedEnclosures.length ||
+    (guiding && !(data.link && data.link.connected)));
   // The other tabs only mean anything once there is an enclosure to show.
   const linkedNow=!!(data.link && data.link.connected);
   // A note about the enclosure (shutting down, restarted) belongs to before
@@ -1517,7 +1536,7 @@ async function findDevices(){
     }
     if(!data.enclosures.length){
       host.classList.add("hidden");
-      if(!data.problem && !WIFI.stage){
+      if(!data.problem && !WIFI.stage && !(status && status.onSetupWifi)){
         const missing=new Error("No PiTrac was found.");
         missing.info={failed:"No PiTrac was found.",
           nextStep:"Check that PiTrac has power and is on this same network, then search again."};

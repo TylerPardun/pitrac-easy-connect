@@ -63,6 +63,10 @@ from .nmcli_backend import PROVISIONAL_SUFFIX
 #: How long the enclosure waits for something to confirm it is reachable on a
 #: newly joined network before it gives up and restores what worked before.
 CONFIRMATION_SECONDS = 150.0
+#: How many times to scan for a saved network before deciding it is not here,
+#: and how long to leave between. A single scan routinely misses a router.
+LOOKS = 3
+LOOK_AGAIN_SECONDS = 3.0
 
 #: NetworkManager's own rollback timer. Deliberately longer than the
 #: confirmation window so our orderly rollback runs first and the checkpoint is
@@ -162,6 +166,15 @@ class WifiProvisioner:
             defaults={"pending": None, "lastGood": None, "directMode": False, "adopting": None},
             schema_version=1,
         )
+        #: The networks this enclosure has been on, in a file of its own that
+        #: is always written all the way to the card. The operating system's
+        #: copies are not, and a power cut has emptied them. Holds passwords,
+        #: so it is as private as the files it stands in for.
+        self._copies = ConfigStore(
+            Path(journal_path).with_name("wifi-copies.json"),
+            defaults={"networks": {}}, schema_version=1, secret=True,
+        )
+        self._copies_due = False
         self._pending_deadline: Optional[float] = None
         self._checkpoint: Optional[str] = None
         self._last_error: Optional[EasyConnectError] = None
@@ -211,7 +224,7 @@ class WifiProvisioner:
                         error=self._last_error.as_dict(),
                         ssid=restored.ssid,
                     )
-                return self._fall_back_to_hotspot(self._last_error)
+                return self._put_back_lost() or self._fall_back_to_hotspot(self._last_error)
 
             # At boot the radio has usually not associated yet, so wait
             # before deciding. This is the difference between a slow start
@@ -264,7 +277,10 @@ class WifiProvisioner:
                 # screen went on saying Direct Mode.
                 return self._fall_back_to_hotspot(None)
             current = self.backend.active_connection()
-            if grace > 0 and (current is None or current.is_hotspot):
+            # Nothing saved means nothing to wait for: go straight to putting
+            # back what was lost.
+            lost = not self._profiles_worth_trying() and bool(self._copies.get("networks"))
+            if grace > 0 and not lost and (current is None or current.is_hotspot):
                 # Give the radio time before concluding anything. This is the
                 # difference between a slow boot and a lost network.
                 waited = self._wait_for_association(grace)
@@ -278,7 +294,7 @@ class WifiProvisioner:
                 )
 
             found = self._try_saved(self._profiles_worth_trying())
-            return found or self._fall_back_to_hotspot(None)
+            return found or self._put_back_lost() or self._fall_back_to_hotspot(None)
 
     def _try_saved(self, profiles: List[str]) -> Optional[ProvisioningResult]:
         for profile in profiles:
@@ -296,7 +312,87 @@ class WifiProvisioner:
             )
         return None
 
+    # --- The enclosure's own copy of its networks --------------------------
+
+    def _keep_copies(self) -> None:
+        """Copy every saved network somewhere a power cut cannot empty."""
+
+        self._copies_due = False
+        try:
+            self.backend.flush()
+            before = self._copies.get("networks") or {}
+            networks = dict(before)
+            for profile in self._profiles_worth_trying():
+                found = self.backend.saved_credentials(profile)
+                if found:
+                    networks[profile] = found
+            if networks != before:
+                self._copies.update({"networks": networks})
+        except (BackendError, EasyConnectError, OSError):
+            # A spare. Failing to make one must not cost the real thing.
+            pass
+
+    def _lost_networks(self) -> List[Dict[str, Any]]:
+        """Copies of networks nothing on this machine can join any more."""
+
+        copies = self._copies.get("networks") or {}
+        if not copies:
+            return []
+
+        def key(network):
+            return (network.get("ssid"), network.get("password"))
+
+        there = set()
+        for profile in self._profiles_worth_trying():
+            found = self.backend.saved_credentials(profile)
+            if found:
+                there.add(key(found))
+        last_good = self._journal.get("lastGood")
+        lost = []
+        for name in sorted(copies, key=lambda name: name != last_good):
+            if key(copies[name]) not in there:
+                there.add(key(copies[name]))
+                lost.append(copies[name])
+        return lost
+
+    def _put_back_lost(self, looked: bool = False) -> Optional[ProvisioningResult]:
+        """Rejoin a network whose saved profile has gone, and save it again.
+
+        Only when nothing that is still saved worked, so a network somebody
+        removed on purpose does not come back while there is another to use.
+        """
+
+        lost = self._lost_networks()
+        if not lost:
+            return None
+        if not looked:
+            self._look_for({network["ssid"] for network in lost})
+        in_range = {network.ssid for network in self._seen}
+        for network in lost:
+            ssid = str(network["ssid"])
+            if in_range and ssid not in in_range and not network.get("hidden"):
+                continue
+            try:
+                connection = self.backend.connect(
+                    ssid, str(network.get("password") or "") or None,
+                    hidden=bool(network.get("hidden")), wpa3_only=bool(network.get("wpa3")),
+                )
+                profile = self.backend.adopt(ssid, keep=str(self._journal.get("lastGood") or ""))
+            except BackendError:
+                continue
+            self._settled()
+            self._journal.update({"lastGood": profile})
+            self._keep_copies()
+            return ProvisioningResult(
+                True, self.mode,
+                "PiTrac's saved Wi-Fi was missing, so it was put back. PiTrac is on {}.".format(
+                    connection.ssid or ssid),
+                ssid=connection.ssid or ssid,
+            )
+        return None
+
     def _settled(self) -> None:
+        self._copies_due = True
         self._started = True
         self.mode = NetworkMode.RESIDENCE
         self._lost_since = None
@@ -423,6 +519,16 @@ class WifiProvisioner:
                     self._seen = found
         except BackendError:
             pass
+
+    def _look_for(self, wanted) -> None:
+        """Look around until one of ``wanted`` is seen. One scan often misses."""
+
+        for attempt in range(LOOKS):
+            if attempt:
+                self.sleep(LOOK_AGAIN_SECONDS)
+            self._look_around()
+            if any(network.ssid in wanted for network in self._seen):
+                return
 
     # --- Making a change --------------------------------------------------
 
@@ -616,6 +722,8 @@ class WifiProvisioner:
                 self._journal.update({"lastGood": adopted})
             self._last_error = None
             self._settled()
+            # Now, not at the next look: the power often goes right after setup.
+            self._keep_copies()
             return ProvisioningResult(
                 True,
                 self.mode,
@@ -712,6 +820,8 @@ class WifiProvisioner:
             if self.mode is not NetworkMode.RESIDENCE:
                 self._settled()
             self._lost_since = None
+            if self._copies_due:
+                self._keep_copies()
             return None
 
         if current is None:
@@ -735,7 +845,8 @@ class WifiProvisioner:
         if now < self._retry_at:
             return None
         profiles = self._profiles_worth_trying()
-        if not profiles or self._hotspot_busy():
+        lost = self._lost_networks()
+        if not (profiles or lost) or self._hotspot_busy():
             self._retry_at = now + RETRY_SECONDS[0]
             return None
 
@@ -744,10 +855,11 @@ class WifiProvisioner:
         retries, retry_at = self._retries, self._retry_at
         # The radio has to stop being an access point to look at all.
         self.backend.stop_hotspot()
-        self._look_around()
+        names = {profile: self.backend.ssid_of(profile) for profile in profiles}
+        self._look_for({*names.values(), *(network["ssid"] for network in lost)})
         in_range = {network.ssid for network in self._seen}
-        worth = [p for p in profiles if self.backend.ssid_of(p) in in_range]
-        found = self._try_saved(worth)
+        worth = [p for p in profiles if names[p] in in_range]
+        found = self._try_saved(worth) or self._put_back_lost(looked=True)
         if found is not None:
             return found
         result = self._fall_back_to_hotspot(self._last_error)
@@ -933,6 +1045,8 @@ class WifiProvisioner:
             # A pending change would otherwise expire later and try to restore
             # a profile this has just deleted.
             self._cancel_pending_change()
+            self._copies.erase()
+            self._copies_due = False
             for profile in self.backend.saved_profiles():
                 try:
                     self.backend.forget_profile(profile)

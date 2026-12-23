@@ -160,6 +160,13 @@ def default_computer_name() -> str:
         return "This computer"
 
 
+#: How long PiTrac is missing before looking for its setup Wi-Fi, and how often
+#: to look again. It takes 45 seconds to give up on the home one at startup.
+LOOK_NEARBY_AFTER = 15.0
+LOOK_NEARBY_EVERY = 45.0
+#: And once it has been missing for a while, when it is probably just off.
+LOOK_NEARBY_RARELY = 300.0
+
 #: How long to wait for an enclosure to do something. A radio needs longer.
 COMMAND_TIMEOUT = 20.0
 COMMAND_TIMEOUTS = {
@@ -181,6 +188,7 @@ class CompanionService:
         discovery_targets: Optional[List[str]] = None,
         periodic_update_check_seconds: float = PERIODIC_DESKTOP_UPDATE_CHECK_SECONDS,
         startup_update_check: bool = True,
+        wifi_in_range: Optional[Callable[[str], Optional[bool]]] = None,
         updates_published: bool = True,
         desktop_relaunch_arguments: Optional[List[str]] = None,
         auto_update: bool = False,
@@ -282,6 +290,12 @@ class CompanionService:
         self._camera_opening: Optional[int] = None
         self.calibration = PitracCalibration(self._linked_dashboard_url,
                                              enclosure=self.command)
+        self._wifi_in_range = wifi_in_range
+        self._missing_since: Optional[float] = None
+        self._look_nearby_at = 0.0
+        self._looking_nearby = False
+        #: The device whose setup Wi-Fi was in range at the last look.
+        self._setup_wifi_seen = ""
         self._was_linked = False
         #: What the enclosure was last told, to know when that stops being true.
         self._reported_simulator: Optional[Dict[str, Any]] = None
@@ -1720,6 +1734,41 @@ class CompanionService:
             )
         return reply.get("data") or {}
 
+    def _on_its_own_wifi(self, linked: bool) -> bool:
+        """Whether the PiTrac being looked for is on, but on its setup Wi-Fi.
+
+        Looked for in the background and only while it is missing, because it
+        costs this computer's radio a few seconds.
+        """
+
+        device_id = self.store.get("activeDeviceId") or ""
+        now = time.monotonic()
+        with self._lock:
+            if linked or not device_id or self._wifi_in_range is None:
+                self._missing_since, self._setup_wifi_seen = None, ""
+                return False
+            if self._missing_since is None:
+                self._missing_since = now
+                self._look_nearby_at = now + LOOK_NEARBY_AFTER
+            if now >= self._look_nearby_at and not self._looking_nearby:
+                self._looking_nearby = True
+                threading.Thread(target=self._look_nearby, args=(device_id,), daemon=True).start()
+            return self._setup_wifi_seen == device_id
+
+    def _look_nearby(self, device_id: str) -> None:
+        seen = None
+        try:
+            seen = self._wifi_in_range("PiTrac-{}".format(device_id))
+        finally:
+            with self._lock:
+                self._looking_nearby = False
+                now = time.monotonic()
+                missing = now - (self._missing_since or now)
+                self._look_nearby_at = now + (
+                    LOOK_NEARBY_EVERY if missing < LOOK_NEARBY_RARELY else LOOK_NEARBY_RARELY)
+                if seen is not None and self._missing_since is not None:
+                    self._setup_wifi_seen = device_id if seen else ""
+
     def status(self) -> Dict[str, Any]:
         client = self._link
         state = self.state()
@@ -1773,6 +1822,7 @@ class CompanionService:
                 for key, value in sorted(self.paired_enclosures.items())
             ],
             "activeDeviceId": self.store.get("activeDeviceId", ""),
+            "onSetupWifi": self._on_its_own_wifi(linked),
             "setupComplete": bool(self.store.get("setupComplete")),
             "dashboardUrl": self._dashboard_url(),
             "update": self._update_status(),

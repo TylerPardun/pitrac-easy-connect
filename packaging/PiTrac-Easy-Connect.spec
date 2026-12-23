@@ -82,6 +82,7 @@ analysis = Analysis(
         "pitrac_easy_connect.companion.calibration",
         "pitrac_easy_connect.companion.camera_feed",
         "pitrac_easy_connect.companion.link_client",
+        "pitrac_easy_connect.companion.nearby",
         "pitrac_easy_connect.companion.simulator_session",
         "pitrac_easy_connect.companion.shotlog",
         "pitrac_easy_connect.companion.flight",

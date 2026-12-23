@@ -193,6 +193,22 @@ class ConfigStore:
             self._data = candidate
             return dict(self._data)
 
+    def erase(self) -> None:
+        """Forget everything, including the backup beside it.
+
+        Writing an empty document would leave the old one in the ``.bak``,
+        which matters when what is being forgotten is a password.
+        """
+
+        with self._lock:
+            for name in (self.path.name, self.path.name + ".bak", self.path.name + ".new"):
+                try:
+                    self.path.with_name(name).unlink()
+                except FileNotFoundError:
+                    pass
+            _fsync_directory(self.path.parent)
+            self._data = dict(self.defaults)
+
     def _write(self, values: Dict[str, Any]) -> None:
         document = {"schemaVersion": self.schema_version, "data": values}
         payload = (json.dumps(document, indent=2, sort_keys=True) + "\n").encode("utf-8")
