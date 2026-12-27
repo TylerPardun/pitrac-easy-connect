@@ -17,7 +17,7 @@ includes PiTrac's dashboard, shot history, and a practice range.
 
 A short guide walks you through the first setup. If you move the enclosure to another home, you only need to choose the new Wi-Fi network. You do not need to reconfigure PiTrac.
 
-- **Version:** 0.10.9
+- **Version:** 0.10.10
 - **License:** [MIT](LICENSE)
 
 ![The practice range](media/range.png)
@@ -162,9 +162,9 @@ On the Pi:
 
 ```bash
 cd ~
-curl -L -o easy-connect.tar.gz https://github.com/TylerPardun/pitrac-easy-connect/archive/refs/tags/v0.10.9.tar.gz
+curl -L -o easy-connect.tar.gz https://github.com/TylerPardun/pitrac-easy-connect/archive/refs/tags/v0.10.10.tar.gz
 tar -xzf easy-connect.tar.gz
-cd pitrac-easy-connect-0.10.9
+cd pitrac-easy-connect-0.10.10
 sudo bash packaging/pi/install.sh
 ```
 
@@ -254,8 +254,9 @@ Open the app, find the enclosure, choose how to play, and play. A simulator adds
 two steps: opening it, and one shot to make sure. The guide does not appear again after
 the first-time setup, but you can reopen it with **Home → Device settings → Run setup again**.
 
-Home shows connection status and offers the next action. Use **Practice range** to play,
-**Shot history** to review a session, and **Play mode** to choose a simulator. The
+Home shows connection status and offers the next action. PiTrac does not measure shots
+until it is started: press **Start PiTrac** on Home each time you switch it on. Use
+**Practice range** to play, **Shot history** to review a session, and **Play mode** to choose a simulator. The
 **›_** button in the upper right opens the developer console. **Alt+Shift+D** (Option+Shift+D
 on Mac) also opens it. Connection details, recent errors, camera checks and raw shots are there.
 
