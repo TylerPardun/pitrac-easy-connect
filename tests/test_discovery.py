@@ -79,6 +79,36 @@ def test_receive_failure_is_reported(monkeypatch):
     assert result.problem.kind == "receive"
 
 
+def test_a_windows_refusal_from_one_address_does_not_end_the_search(monkeypatch):
+    """Seen on the first Windows PC to look for a real enclosure: WinError 10054,
+    from asking the PC itself, before the enclosure's answer was read."""
+
+    class RefusedFirst(FakeSocket):
+        def recvfrom(self, size):
+            if self.receive_error:
+                error, self.receive_error = self.receive_error, None
+                raise error
+            return super().recvfrom(size)
+
+    fake = RefusedFirst(replies=[reply()], receive_error=ConnectionResetError(10054, "reset"))
+    monkeypatch.setattr(discovery.socket, "socket", lambda *_args: fake)
+    result = discovery.discover(timeout=0.05, port=1, broadcast_to=["10.0.0.255", "127.0.0.1"])
+    assert [item.device_id for item in result.enclosures] == ["AAAA1111"]
+    assert result.problem is None
+
+
+def test_asking_an_address_with_nothing_listening_is_not_a_problem():
+    """Real sockets, so Windows itself says whether the above is enough."""
+
+    unused = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    unused.bind(("127.0.0.1", 0))
+    port = unused.getsockname()[1]
+    unused.close()
+    result = discovery.discover(timeout=0.5, port=port, broadcast_to=["127.0.0.1"])
+    assert result.enclosures == []
+    assert result.problem is None
+
+
 def test_no_replies_after_successful_send_is_not_a_network_failure(monkeypatch):
     result = run_with(monkeypatch, FakeSocket(), ["10.0.0.255"])
     assert result.enclosures == []
