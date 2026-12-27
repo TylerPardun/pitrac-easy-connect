@@ -370,3 +370,15 @@ class PitracCalibration:
         """Stop PiTrac's measuring program, which calibration needs stopped."""
 
         return _refused(self._post("/api/pitrac/stop", {}, timeout=20))
+
+    def start_measuring(self) -> Dict[str, Any]:
+        """Start PiTrac's measuring program, which nothing else starts.
+
+        PiTrac does not start it at power-on, and restarting its web service
+        does not either. A program that exits at once is "failed", with a 200.
+        """
+
+        answer = _refused(self._post("/api/pitrac/start", {}, timeout=20))
+        if answer.get("status") not in ("started", "already_running"):
+            raise ValueError(str(answer.get("message") or "PiTrac did not start."))
+        return answer

@@ -235,7 +235,7 @@ PI_MEASURE_STOPPED = _define(
     "PT-PI-003",
     "The PiTrac measurement program is not running.",
     "Your settings, calibration, and pairings were kept.",
-    "Press Restart PiTrac on the maintenance screen.",
+    "In the Easy-Connect app, press Start PiTrac on Home.",
 )
 PI_WEB_STOPPED = _define(
     "PT-PI-004",
