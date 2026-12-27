@@ -1585,6 +1585,7 @@ class CompanionService:
                 "ok": measuring,
                 "detail": measuring_detail,
                 "next": measuring_next,
+                "canStart": self._only_needs_starting(linked, pi_status),
             },
             {
                 "key": "link",
@@ -1647,24 +1648,57 @@ class CompanionService:
             # this is genuinely unknown and must not be shown as fine.
             return False, "Waiting for the enclosure", ""
 
-        # Everything the enclosure itself says stops play, rather than a list of
-        # names kept here. The list missed the models, the memory card, the heat
-        # and the power, and would have missed whatever was added next.
-        failing = [
-            check
-            for check in report.get("checks", [])
-            if check.get("status") != "pass"
-            and check.get("key") not in self.OUR_OWN_CHECKS
-            and (check.get("critical") or check.get("key") in self.ENCLOSURE_CHECKS)
-        ]
+        failing = self._failing_checks(report)
         if failing:
             first = failing[0]
+            if first.get("key") == "pitracMeasurement":
+                # Said here because an enclosure not yet updated still advises
+                # Restart PiTrac, which does not start the measuring program.
+                return False, "PiTrac is on, but it is not measuring shots yet", "Press Start PiTrac."
             return (
                 False,
                 first.get("detail") or first.get("title", ""),
                 (first.get("error") or {}).get("nextStep", ""),
             )
         return True, "The launch monitor is running", ""
+
+    def _failing_checks(self, report: Dict[str, Any]) -> List[Dict[str, Any]]:
+        # Everything the enclosure itself says stops play, rather than a list of
+        # names kept here. The list missed the models, the memory card, the heat
+        # and the power, and would have missed whatever was added next.
+        return [
+            check
+            for check in report.get("checks", [])
+            if check.get("status") != "pass"
+            and check.get("key") not in self.OUR_OWN_CHECKS
+            and (check.get("critical") or check.get("key") in self.ENCLOSURE_CHECKS)
+        ]
+
+    def _only_needs_starting(self, linked: bool, pi_status: Dict[str, Any]) -> bool:
+        """Whether starting PiTrac is the next thing to do.
+
+        Not while something ahead of it is wrong: with no cameras or an
+        uncalibrated strobe, PiTrac would refuse or fail.
+        """
+
+        failing = self._failing_checks(pi_status.get("selfTest") or {}) if linked else []
+        return bool(failing) and failing[0].get("key") == "pitracMeasurement"
+
+    def start_pitrac(self) -> Dict[str, Any]:
+        """Start measuring shots, and have the enclosure look again at once."""
+
+        if not self._linked_dashboard_url():
+            raise EasyConnectError(LINK_NOT_FOUND, "not connected to PiTrac")
+        # PiTrac needs both cameras, and cannot open one being looked through.
+        self.stop_camera_view()
+        self.calibration.start_measuring()
+        try:
+            self.command("selfTest")
+            self.enclosure_status(refresh=True)
+        except (EasyConnectError, link.LinkError, link.LinkClosed, TimeoutError):
+            # It has started. The enclosure's next report will say so.
+            pass
+        return {"started": True}
 
     def state(self) -> State:
         """The one word shown on this computer, derived from the chain.

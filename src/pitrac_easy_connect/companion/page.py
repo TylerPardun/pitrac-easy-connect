@@ -746,6 +746,17 @@ const CANNOT_FIND=`<ol>
   <li>Come back here. It connects by itself, and asks which Wi-Fi to use.</li>
 </ol>`;
 
+//: PiTrac does not measure until it is told to, every time it is switched on.
+//: The only button for it was on PiTrac's dashboard, which setup hides, so a
+//: first run stopped here with no way on.
+function startView(step, name, wizardStep){
+  const view={dot:"", head:"Start PiTrac", sub:step.detail+" · "+name,
+    why:"Keep eyes away from the LEDs. They flash whenever PiTrac sees a shot.",
+    actions:[{label:"Start PiTrac", id:"startPitrac", primary:true}]};
+  if(wizardStep) view.step=wizardStep;
+  return view;
+}
+
 function wizardView(data){
   const linked=data.link && data.link.connected;
   const sim=data.simulatorStatus||{};
@@ -768,6 +779,7 @@ function wizardView(data){
 
   const name=(data.link.device&&data.link.device.displayName)||"PiTrac";
 
+  if(steps.pitrac && steps.pitrac.canStart) return startView(steps.pitrac, name, "find");
   if(steps.pitrac && !steps.pitrac.ok) return {step:"find",
     dot:"bad", head:"PiTrac needs attention", sub:steps.pitrac.detail,
     why:steps.pitrac.next || "Connected, but the launch monitor cannot measure a shot yet.",
@@ -1142,6 +1154,7 @@ function present(data){
 
   const name=(data.link.device&&data.link.device.displayName)||"PiTrac";
 
+  if(steps.pitrac && steps.pitrac.canStart) return startView(steps.pitrac, name);
   if(steps.pitrac && !steps.pitrac.ok) return {
     dot:"bad", head:"PiTrac needs attention", sub:steps.pitrac.detail,
     why:steps.pitrac.next || "Easy-Connect is connected, but the launch monitor cannot measure a shot yet.",
@@ -1345,6 +1358,7 @@ function doAction(id, button){
   if(id==="find") return run(button, findDevices);
   if(id==="connectHere") return run(button, ()=>api("/api/connect",{deviceId:status.activeDeviceId, takeOver:true}));
   if(id==="check") return run(button, ()=>api("/api/check",{}));
+  if(id==="startPitrac") return run(button, ()=>api("/api/start-pitrac",{}));
   if(id==="test") return run(button, async()=>{
     if(!confirm("Send a test shot to "+status.simulatorLabel+"?\n\nThis is a real shot. If a round is open it may be scored.")) return;
     await api("/api/test-shot",{});
@@ -2046,7 +2060,7 @@ function renderCal(){
     : data.measuring
     ? `<div class="calstep"><h4>PiTrac is measuring shots
          <button class="quiet" data-cal="stop-measuring"${dis()}>Stop PiTrac</button></h4>
-       <p>Calibration needs PiTrac stopped. Start it again from its dashboard when you are done.</p></div>`
+       <p>Calibration needs PiTrac stopped. Press Start PiTrac on Home when you are done.</p></div>`
     : "";
 
   const strobe=data.strobe, sr=strobe.run||{}, v=strobe.verdict||{};

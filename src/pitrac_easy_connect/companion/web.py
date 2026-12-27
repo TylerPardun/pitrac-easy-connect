@@ -211,6 +211,7 @@ class CompanionHandler(BaseHTTPRequestHandler):
             "/api/cameras": lambda body: service.cameras(),
             "/api/camera-view": lambda body: service.camera_view(body.get("camera")),
             "/api/calibration": lambda body: service.calibrate(body),
+            "/api/start-pitrac": lambda body: service.start_pitrac(),
             "/api/update/now": lambda body: service.update_now(),
             "/api/update/reveal": lambda body: service.reveal_downloaded_update(),
             "/api/update/check": lambda body: service.check_for_updates(),
