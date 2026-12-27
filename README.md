@@ -17,7 +17,7 @@ includes PiTrac's dashboard, shot history, and a practice range.
 
 A short guide walks you through the first setup. If you move the enclosure to another home, you only need to choose the new Wi-Fi network. You do not need to reconfigure PiTrac.
 
-- **Version:** 0.10.10
+- **Version:** 0.10.11
 - **License:** [MIT](LICENSE)
 
 ![The practice range](media/range.png)
@@ -162,9 +162,9 @@ On the Pi:
 
 ```bash
 cd ~
-curl -L -o easy-connect.tar.gz https://github.com/TylerPardun/pitrac-easy-connect/archive/refs/tags/v0.10.10.tar.gz
+curl -L -o easy-connect.tar.gz https://github.com/TylerPardun/pitrac-easy-connect/archive/refs/tags/v0.10.11.tar.gz
 tar -xzf easy-connect.tar.gz
-cd pitrac-easy-connect-0.10.10
+cd pitrac-easy-connect-0.10.11
 sudo bash packaging/pi/install.sh
 ```
 
