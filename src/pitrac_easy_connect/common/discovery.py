@@ -255,6 +255,12 @@ def discover(
                 data, sender = sock.recvfrom(MAX_REPLY_BYTES)
             except socket.timeout:
                 continue
+            except ConnectionResetError:
+                # Windows only: one address asked has nothing listening, and
+                # its refusal of *our* probe is reported on the next read. This
+                # computer always does that, being asked too, so giving up here
+                # meant no Windows PC ever heard the enclosure's answer.
+                continue
             except OSError as exc:
                 problem = _socket_problem("receive", exc)
                 break
