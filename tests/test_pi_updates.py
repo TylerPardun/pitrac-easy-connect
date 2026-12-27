@@ -795,6 +795,73 @@ def test_the_guard_is_armed_before_the_link_moves_never_after(released, upstream
 
 
 @on_posix
+def test_a_restart_that_ends_the_updater_does_not_undo_a_guarded_update(released, upstream):
+    """What a real enclosure did: switch to the new version, restart itself,
+    take the end of its own restart for a failed one, and switch back.
+
+    Restarting the service stops this process, and the systemctl it waits on
+    with it. Once the guard is armed and the link has moved, the guard -- which
+    survives the restart -- decides whether the new version stays.
+    """
+
+    _root, link, _releases, current = released
+    swapped = []
+
+    def arm_guard(**details):
+        return lambda: swapped.append(link.resolve())
+
+    def restart_that_ends_us():
+        raise RuntimeError("systemctl restart pitrac-easy-connect was terminated")
+
+    up = release_updater(released, upstream, restart=restart_that_ends_us, arm_guard=arm_guard)
+    up._verify = lambda staged: True
+
+    result = up.apply()
+    assert result["applied"] is True, result
+    assert link.resolve() != current, "the update was switched back by the process it ended"
+    assert swapped == [link.resolve()]
+
+
+@on_posix
+def test_without_a_guard_a_failed_restart_is_still_undone(released, upstream):
+    """No guard means nobody else will, so the updater keeps that job."""
+
+    _root, link, _releases, current = released
+
+    def restart_fails():
+        raise RuntimeError("could not restart")
+
+    up = release_updater(released, upstream, restart=restart_fails)
+    up._verify = lambda staged: True
+    result = up.apply()
+    assert result["applied"] is False and "undone" in result["detail"]
+    assert link.resolve() == current
+
+
+def test_the_enclosure_restarts_itself_without_waiting(monkeypatch):
+    """Waiting for its own restart is waiting for its own end."""
+
+    from pitrac_easy_connect.pi import nmcli_backend
+
+    ran = []
+    monkeypatch.setattr(nmcli_backend, "_run", lambda command, **kwargs: ran.append(command))
+    backend = nmcli_backend.NmcliBackend.__new__(nmcli_backend.NmcliBackend)
+    backend._sudo = False
+    backend.restart_service("pitrac-easy-connect", wait=False)
+    backend.restart_service("pitrac-web")
+    assert ran == [["systemctl", "restart", "--no-block", "pitrac-easy-connect"],
+                   ["systemctl", "restart", "pitrac-web"]]
+
+    from pitrac_easy_connect.pi.service import PiService
+
+    asked = []
+    fake = type("S", (), {"backend": type("B", (), {
+        "restart_service": lambda self, name, wait=True: asked.append((name, wait))})()})()
+    PiService._restart_service(fake)
+    assert asked == [("pitrac-easy-connect", False)]
+
+
+@on_posix
 def test_a_guard_that_cannot_be_armed_stops_the_update(released, upstream):
     """No guard means no way back, so the swap must not happen at all."""
 
@@ -866,3 +933,114 @@ class _GuardClock:
 
     def sleep(self, seconds):
         self.value += seconds
+
+
+# --- What stops an update on a real enclosure, found before one is tried ----
+
+
+@on_posix
+def test_update_problems_names_a_missing_switch_user_right(tmp_path, monkeypatch):
+    from pitrac_easy_connect.pi import service as service_module
+
+    link = tmp_path / "current"
+    (tmp_path / "releases" / "1").mkdir(parents=True)
+    link.symlink_to(tmp_path / "releases" / "1")
+    real_read = Path.read_text
+
+    def status(self, *a, **k):
+        if str(self) == "/proc/self/status":
+            # What systemd gave the service while its unit said User=root.
+            return "Name:\tpython3\nCapEff:\t000001fffffeff7f\n"
+        return real_read(self, *a, **k)
+
+    monkeypatch.setattr(Path, "read_text", status)
+    problems = service_module.update_problems(link)
+    assert len(problems) == 1 and "User=root" in problems[0]
+
+    monkeypatch.setattr(Path, "read_text", lambda self, *a, **k: (
+        "CapEff:\t000001fffffeffff\n" if str(self) == "/proc/self/status" else real_read(self, *a, **k)))
+    assert service_module.update_problems(link) == []
+
+
+def test_update_problems_names_the_old_layout(tmp_path):
+    from pitrac_easy_connect.pi import service as service_module
+
+    problems = service_module.update_problems(tmp_path / "current")
+    assert any("older layout" in problem for problem in problems)
+
+
+def test_the_live_link_is_beside_the_releases_in_the_writable_directory():
+    """The swap creates the link's replacement beside it, so that must be writable.
+
+    It used to be /usr/lib/pitrac-easy-connect, whose neighbour is /usr/lib:
+    read-only to the service, so every real update failed at the swap.
+    """
+
+    from pitrac_easy_connect.pi import service as service_module
+
+    root = service_module.ENCLOSURE_ROOT
+    assert service_module.ENCLOSURE_LINK_PATH.parent == root
+    assert service_module.ENCLOSURE_RELEASES_DIR.parent == root
+    unit = (Path(__file__).resolve().parent.parent / "packaging" / "pi"
+            / "pitrac-easy-connect.service").read_text()
+    writable = [line.split("=", 1)[1].lstrip("-") for line in unit.splitlines()
+                if line.startswith("ReadWritePaths=")]
+    # The unit is read on the enclosure, so compare as the enclosure writes paths.
+    assert root.as_posix() in writable
+    assert "PYTHONPATH={}".format(service_module.ENCLOSURE_LINK_PATH.as_posix()) in unit
+    # Naming root takes CAP_SETUID away on current systemd; see the unit.
+    assert not any(line.strip().startswith("User=") for line in unit.splitlines())
+
+
+def test_a_check_that_may_not_switch_user_says_so_instead_of_would_not_start(tmp_path, monkeypatch):
+    """What the real enclosure hit: the copy was fine, the check could not run."""
+
+    import subprocess
+    from pitrac_easy_connect.pi import service as service_module
+
+    monkeypatch.setattr(service_module, "_unprivileged",
+                        lambda: {"user": 65534, "group": 65534, "extra_groups": []})
+
+    def refused(*args, **kwargs):
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(subprocess, "run", refused)
+    assert service_module._can_run(tmp_path / "pitrac_easy_connect") is False
+    assert "nobody" in service_module._can_run.last_failure
+    assert "User=root" in service_module._can_run.last_failure
+
+
+@on_posix
+def test_the_release_kept_to_go_back_to_is_the_one_replaced_not_the_newest(released, tmp_path):
+    """Found by a rehearsal on the real enclosure: after a rolled-back update
+    left a newer (broken) folder behind, the next update kept that one as the
+    way back and deleted the working release it had replaced."""
+
+    import json as _json
+    import os
+    import time as _time
+
+    from pitrac_easy_connect.pi import update_guard
+
+    updater = _bare_updater(released)
+    working = updater._new_release_dir("0.2.0")
+    broken = updater._new_release_dir("0.3.0")      # newer, left by a rollback
+    current = updater._new_release_dir("0.4.0")
+    for age, path in enumerate((working, broken, current)):
+        os.utime(path, (_time.time() + age, _time.time() + age))
+    link = updater.link_path
+    if link.is_symlink() or link.exists():
+        link.unlink()
+    link.symlink_to(current)
+
+    updater._prune_releases(previous=working)
+    assert working.exists() and current.exists() and not broken.exists()
+
+    # The guard, which does this on a real enclosure, keeps the same pair.
+    broken = updater._new_release_dir("0.3.0")
+    os.utime(broken, (_time.time() + 9, _time.time() + 9))
+    update_guard._prune_releases({
+        "releasesDir": str(updater.releases_dir), "linkPath": str(link),
+        "previousReleasePath": str(working),
+    })
+    assert working.exists() and current.exists() and not broken.exists()

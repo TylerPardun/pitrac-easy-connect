@@ -13,6 +13,8 @@ Everything the Companion stores about an enclosure is scoped to that enclosure's
 device ID, so a second PiTrac is a second entry rather than a conflict.
 """
 
+import hashlib
+import json
 import os
 import platform
 import secrets
@@ -20,6 +22,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
@@ -30,14 +33,21 @@ from ..common import pairing_exchange as exchange
 from ..common.configstore import ConfigStore
 from ..common.errors import (
     LINK_BUSY,
+    LINK_TAKEN_OVER,
+    LINK_VERSION_MISMATCH,
     LINK_DEVICE_MISMATCH,
     LINK_DEVICE_REPLACED,
     LINK_NOT_FOUND,
+    OWNER_ACTION_NEEDS_AUTHORIZATION,
     PAIR_EXCHANGE_LOST,
     PAIR_NOT_PAIRED,
+    PAIR_OWNER_CARD_WRONG,
     PAIR_RATE_LIMITED,
     PAIR_REVOKED,
+    CFG_WRITE_FAILED,
+    SIM_FORMAT_MISMATCH,
     SIM_NOT_RUNNING,
+    SIM_REJECTED_SHOT,
     EasyConnectError,
     lookup,
 )
@@ -48,24 +58,51 @@ from ..common.updates import (
     SOURCE,
     DesktopReleaseUpdater,
     DesktopUpdateState,
+    UpdateCoordination,
     UpdateStatus,
     Updater,
     coordinate_update,
 )
 from ..common.versions import compare
-from ..models import TEST_SHOT, Simulator
+from ..models import TEST_SHOT, PlayMode, Simulator
+from . import clubs as caddie
+from . import opengolfsim
 from . import self_update
+from .calibration import PitracCalibration
+from .camera_feed import CameraFeed
 from .link_client import CompanionLinkClient
 from . import shotlog
 from .rangeplay import RangeSession
 from .shotlog import ShotLog
-from .simulator_session import SimulatorSession
+from .simulator_session import (
+    ACCEPTED,
+    LOCAL,
+    PLAYED,
+    REJECTED,
+    UNDELIVERED,
+    UNKNOWN,
+    Delivery,
+    SimulatorSession,
+)
 
 #: Desktop update states a passive background/status check may move between.
 #: Once a real download/install is under way (or has finished, successfully
 #: or not), only that operation's own code may change the state -- a stale
 #: background check landing mid-download must not overwrite "downloading"
 #: back to "available."
+#: Desktop update states in which the autopilot must leave it alone.
+_BUSY_DESKTOP_UPDATE_STATES = frozenset(
+    {
+        DesktopUpdateState.DOWNLOADING,
+        DesktopUpdateState.VERIFYING,
+        DesktopUpdateState.STAGING,
+        DesktopUpdateState.INSTALLING,
+        DesktopUpdateState.AWAITING_RESTART_VERIFICATION,
+        DesktopUpdateState.ROLLBACK,
+        DesktopUpdateState.RESTART_REQUIRED,
+    }
+)
+
 _PASSIVE_DESKTOP_UPDATE_STATES = frozenset(
     {
         DesktopUpdateState.IDLE,
@@ -104,7 +141,11 @@ _CODE_STATES: Dict[str, State] = {
     LINK_DEVICE_MISMATCH.code: State.SAVED_PI_RESET,
     LINK_DEVICE_REPLACED.code: State.SAVED_PI_RESET,
     LINK_BUSY.code: State.ANOTHER_COMPUTER_CONNECTED,
+    LINK_TAKEN_OVER.code: State.ANOTHER_COMPUTER_CONNECTED,
     PAIR_RATE_LIMITED.code: State.RATE_LIMITED,
+    # An enclosure too old to talk to. Not "setup required", whose words are
+    # about Wi-Fi: the one thing to do is the update the app offers.
+    LINK_VERSION_MISMATCH.code: State.RECOVERY_REQUIRED,
 }
 
 
@@ -117,6 +158,20 @@ def default_computer_name() -> str:
         return platform.node() or "This computer"
     except Exception:
         return "This computer"
+
+
+#: How long PiTrac is missing before looking for its setup Wi-Fi, and how often
+#: to look again. It takes 45 seconds to give up on the home one at startup.
+LOOK_NEARBY_AFTER = 15.0
+LOOK_NEARBY_EVERY = 45.0
+#: And once it has been missing for a while, when it is probably just off.
+LOOK_NEARBY_RARELY = 300.0
+
+#: How long to wait for an enclosure to do something. A radio needs longer.
+COMMAND_TIMEOUT = 20.0
+COMMAND_TIMEOUTS = {
+    "scanNetworks": 60.0, "joinNetwork": 150.0, "setDirectMode": 90.0, "resetNetwork": 90.0,
+}
 
 
 class CompanionService:
@@ -133,9 +188,15 @@ class CompanionService:
         discovery_targets: Optional[List[str]] = None,
         periodic_update_check_seconds: float = PERIODIC_DESKTOP_UPDATE_CHECK_SECONDS,
         startup_update_check: bool = True,
+        wifi_in_range: Optional[Callable[[str], Optional[bool]]] = None,
+        updates_published: bool = True,
         desktop_relaunch_arguments: Optional[List[str]] = None,
+        auto_update: bool = False,
     ):
         self.version = version
+        #: False when there is nowhere to look for a newer one; see
+        #: ``updates.PUBLISHED``.
+        self.updates_published = updates_published
         self._desktop_relaunch_arguments = list(desktop_relaunch_arguments or [])
         self.simulator_host = simulator_host
         self.discovery_port = discovery_port
@@ -156,6 +217,7 @@ class CompanionService:
         self._window_lifecycle = "starting"
         self._window_detail: Optional[str] = None
         self._window_activator: Optional[Callable[[], None]] = None
+        self._fullscreen_switch: Optional[Callable[[bool], None]] = None
         self._window_closer: Optional[Callable[[], None]] = None
         self._pending_window_activation = False
         self._window_activation_requests = 0
@@ -170,7 +232,10 @@ class CompanionService:
         self.store = ConfigStore(
             config_path or default_config_path(),
             defaults={
-                "simulator": Simulator.GSPRO.value,
+                "simulator": PlayMode.LOCAL.value,
+                # The caddie: which clubs there are, and whether it chooses.
+                "bag": list(caddie.DEFAULT_BAG),
+                "autoClub": True,
                 "enclosures": {},
                 "activeDeviceId": "",
                 # An update spans a desktop replacement and restart. Keeping
@@ -205,13 +270,47 @@ class CompanionService:
         self._last_connect_error_device_id: str = ""
         self._test_shot_accepted = False
         self._last_simulator_error: Optional[Dict[str, str]] = None
+        #: Why the last swing could not be saved, until one can be.
+        self._capture_error = ""
         self._last_shot_at: Optional[float] = None
         self._shots_delivered = 0
         self._shots_lost = 0
         self._pi_status: Dict[str, Any] = {}
+        #: The camera being looked through, if any; see camera_feed.py. One at a
+        #: time, because each open feed holds a camera PiTrac needs back.
+        self._camera_feed: Optional[CameraFeed] = None
+        self._camera_lock = threading.Lock()
+        #: Held for the whole of a change of camera. Closing one feed takes up
+        #: to a second; a second request arriving meanwhile must wait for it,
+        #: not open the same camera again beside it -- two feeds for one
+        #: camera is one that PiTrac cannot open.
+        self._camera_switch = threading.Lock()
+        #: The camera being opened while a switch is under way, so a page
+        #: asking meanwhile hears "opening camera 2", not "stopped".
+        self._camera_opening: Optional[int] = None
+        self.calibration = PitracCalibration(self._linked_dashboard_url,
+                                             enclosure=self.command)
+        self._wifi_in_range = wifi_in_range
+        self._missing_since: Optional[float] = None
+        self._look_nearby_at = 0.0
+        self._looking_nearby = False
+        #: The device whose setup Wi-Fi was in range at the last look.
+        self._setup_wifi_seen = ""
+        self._was_linked = False
+        #: What the enclosure was last told, to know when that stops being true.
+        self._reported_simulator: Optional[Dict[str, Any]] = None
         self._pending_update_target = str(self.store.get("updateTarget", "") or "")
+        #: When the autopilot last tried each (half, version), so a failure is
+        #: retried later rather than on every step.
+        self._auto_attempts: Dict[Any, float] = {}
+        #: Set by "Update now": install as soon as the update is ready.
+        self._install_when_ready = False
         #: The practice range. In memory only: a session is a bucket of balls.
+        self._range_session_id = uuid.uuid4().hex
         self.range = RangeSession()
+        self.range.set_target(self.store.get("rangeTarget", self.range.target))
+        #: Whether PiTrac can see a ball. None until it has said.
+        self._ball_detected: Optional[bool] = None
         self._raw_shots: List[Dict[str, Any]] = []
         #: E6 sends the measurements before the instruction to hit, so they
         #: wait here until the swing is taken. Abandoned measurements must
@@ -219,9 +318,11 @@ class CompanionService:
         #: the link or the simulator changes, and expire on their own.
         self._pending_ball: Dict[str, Any] = {}
         self._pending_ball_at: float = 0.0
+        self._landed_early: Dict[str, Dict[str, Any]] = {}
         self.shots = ShotLog(
             (config_path or default_config_path()).with_name("shots.json")
         )
+        self._follow_the_caddie()
         self.updates = Updater(version)
         # Determined once: whether this process is a git checkout does not
         # change while it runs, and re-deriving it on every status poll would
@@ -279,39 +380,68 @@ class CompanionService:
         # timer for as long as the app stays open -- the immediate check
         # alone is what a v0.4.4 process left running would have relied on,
         # and it goes stale the moment a new release ships while it is idle.
-        if startup_update_check:
+        if startup_update_check and updates_published:
             self._schedule_update_check()
-        if not self._uses_git_updater:
+        if not self._uses_git_updater and updates_published:
             if periodic_update_check_seconds > 0:
                 threading.Thread(
                     target=self._periodic_update_check_loop,
                     args=(periodic_update_check_seconds,),
                     daemon=True,
                 ).start()
+        # Updates install themselves; see auto_update_step. Off unless asked
+        # for, so nothing constructed in a test ever starts installing.
+        if auto_update and updates_published:
+            threading.Thread(target=self._auto_update_loop, daemon=True).start()
 
     # --- Simulator selection ---------------------------------------------
 
     @property
-    def simulator(self) -> Simulator:
-        return Simulator(self.store.get("simulator", Simulator.GSPRO.value))
+    def mode(self) -> PlayMode:
+        try:
+            return PlayMode(self.store.get("simulator", PlayMode.LOCAL.value))
+        except ValueError:
+            # Something an earlier release offered and this one does not.
+            return PlayMode.LOCAL
+
+    @property
+    def simulator(self) -> Optional[Simulator]:
+        return self.mode.simulator
 
     def _on_link_state(self) -> None:
+        """Something about the link changed. Called for every status it pushes.
+
+        So this only acts on arriving and leaving. Answering each push with
+        this computer's own state made the enclosure run its self-test and push
+        again, thousands of times a second for as long as a computer was
+        connected, on a machine that is trying to time a golf ball.
+        """
+
         client = self._link
-        if client is None or not client.connected:
-            # The enclosure has gone. Anything half-sent belongs to a swing
-            # that will never be completed.
-            with self._lock:
+        connected = client is not None and client.connected
+        with self._lock:
+            arrived = connected and not self._was_linked
+            self._was_linked = connected
+            if not connected:
+                # The enclosure has gone. Anything half-sent belongs to a swing
+                # that will never be completed.
                 self._forget_pending_ball()
+                self._ball_detected = None
+        if not arrived:
             return
         self._report_simulator_state()
+        if self.tells_pitrac_the_club:
+            self._tell_pitrac_the_club()
 
     def select_simulator(self, name: str) -> Dict[str, Any]:
         try:
-            simulator = Simulator(str(name))
+            mode = PlayMode(str(name))
         except ValueError as exc:
-            raise ValueError("Only GSPro and E6 Connect are supported") from exc
+            raise ValueError("Choose Local Range, OpenGolfSim or GSPro") from exc
+        # GSPro tells PiTrac the club itself. Otherwise this does.
+        leaving_ours = self.tells_pitrac_the_club and mode is PlayMode.GSPRO
         with self._lock:
-            self.store.set("simulator", simulator.value)
+            self.store.set("simulator", mode.value)
             self._test_shot_accepted = False
             self._last_simulator_error = None
             # Measurements gathered for the previous simulator's protocol have
@@ -320,8 +450,34 @@ class CompanionService:
             if self._session is not None:
                 self._session.close()
                 self._session = None
-        self.connect_simulator()
+        if leaving_ours:
+            # GSPro will say which club is in hand when it connects. Until it
+            # does, PiTrac should not go on measuring putts.
+            self._tell_pitrac_the_club("")
+        if mode is PlayMode.LOCAL:
+            self._follow_the_caddie()
+            self._tell_pitrac_the_club()
+            self._report_simulator_state()
+        else:
+            self.connect_simulator()
         return self.status()
+
+    @property
+    def tells_pitrac_the_club(self) -> bool:
+        """Whether PiTrac learns the club from here rather than from GSPro."""
+
+        return self.mode is not PlayMode.GSPRO
+
+    def play_modes(self) -> List[Dict[str, Any]]:
+        """What can be chosen, and why one cannot be used on this computer."""
+
+        on_windows_only = "" if sys.platform == "win32" else "GSPro runs only on Windows."
+        return [
+            {"value": PlayMode.LOCAL.value, "label": PlayMode.LOCAL.label, "note": ""},
+            {"value": PlayMode.OGS.value, "label": PlayMode.OGS.label, "note": ""},
+            {"value": PlayMode.GSPRO.value, "label": PlayMode.GSPRO.label,
+             "note": on_windows_only},
+        ]
 
     def reveal_downloaded_update(self) -> Dict[str, Any]:
         """Reveal only this process's verified manual-update package.
@@ -540,7 +696,9 @@ class CompanionService:
 
     # --- Pairing ----------------------------------------------------------
 
-    def pair(self, device_id: str, portal_port: Optional[int] = None) -> Dict[str, Any]:
+    def pair(
+        self, device_id: str, portal_port: Optional[int] = None, owner_card_password: str = ""
+    ) -> Dict[str, Any]:
         """Ask an enclosure to connect, and store the secret it hands back.
 
         There is no code to type. The enclosure decides whether to accept — it
@@ -548,6 +706,14 @@ class CompanionService:
         owner opened. The secret is derived from a key exchange rather than
         received, so it is never carried over the network. See
         ``common.pairing_exchange``.
+
+        A second computer gets that window from the owner card. Its password is
+        what the enclosure accepts as proof that whoever asks has the card in
+        front of them, not merely the same Wi-Fi, so it opens the window here
+        and the exchange follows at once. Every enclosure this app can meet
+        accepts it -- the oldest ones included, which is what lets a new
+        computer reach an enclosure that is too old to talk to it yet, and
+        update it.
         """
 
         enclosure = self._found_by_id(device_id)
@@ -563,6 +729,14 @@ class CompanionService:
         # default when an older enclosure did not advertise one.
         port = portal_port or enclosure.portal_port or 80
         base = "http://{}:{}".format(enclosure.address, port)
+        password = str(owner_card_password or "").strip()
+        if password:
+            try:
+                _post(base + "/api/pair-open", {"ownerCardPassword": password})
+            except EasyConnectError as exc:
+                if exc.info.code == OWNER_ACTION_NEEDS_AUTHORIZATION.code:
+                    raise EasyConnectError(PAIR_OWNER_CARD_WRONG, "the enclosure refused it") from exc
+                raise
         hello = _post(base + "/api/pair-hello", None)
         private, public = exchange.client_start()
         key = exchange.shared_key(hello["serverPublic"], private)
@@ -597,7 +771,9 @@ class CompanionService:
             }
             self.store.update({"enclosures": enclosures, "activeDeviceId": device_id})
 
-        self.connect(device_id)
+        # Like a Bluetooth device just paired: it is the one connected now,
+        # even if PiTrac was talking to another of its computers a moment ago.
+        self.connect(device_id, take_over=True)
         return {"deviceId": device_id, "displayName": enclosure.display_name}
 
     # --- What the launch monitor actually sent -----------------------------
@@ -635,11 +811,99 @@ class CompanionService:
 
     # --- The practice range ------------------------------------------------
 
+    def poll_range(self, previous: str) -> Dict[str, Any]:
+        # The counters belong to the shot collections. Read them before the
+        # snapshot so a concurrent shot invalidates the response on the next poll.
+        bag = self.bag
+        local = self.mode is PlayMode.LOCAL
+        auto = local and bool(self.store.get("autoClub", True))
+        club = self.shots.club
+        ball = self._ball_detected
+        state = (self._range_session_id, self.range.revision, self.shots.revision,
+                 club, local, auto, bag, ball)
+        revision = hashlib.sha256(json.dumps(state).encode()).hexdigest()
+        if previous == revision:
+            return {"unchanged": True}
+
+        snapshot = self.range.status()
+        known = caddie.known_carries(self.shots.everything())
+        distances = caddie.carries(known)
+        return dict(
+            snapshot, revision=revision, club=club, autoClub=auto,
+            suggested=caddie.suggest(snapshot["target"], bag, distances),
+            clubIsOurs=local, ballDetected=ball,
+            clubs=[
+                {"club": club, "carry": round(distances[club]), "measured": club in known,
+                 "inBag": club in bag}
+                for club in caddie.CLUBS
+            ],
+        )
+
     def range_status(self) -> Dict[str, Any]:
-        return self.range.status()
+        return self.poll_range("")
 
     def clear_range(self) -> Dict[str, Any]:
-        return self.range.clear()
+        self.range.clear()
+        return self.range_status()
+
+    def register_fullscreen(self, switch: Callable[[bool], None]) -> None:
+        self._fullscreen_switch = switch
+
+    def set_fullscreen(self, on: bool) -> Dict[str, Any]:
+        """Fill the screen with the app's own window, or give it back."""
+
+        switch = self._fullscreen_switch
+        if switch is None:
+            return {"fullscreen": False}
+        # Off the request thread: the window belongs to another one, and
+        # waiting on it from here is how the two end up waiting on each other.
+        threading.Thread(target=switch, args=(bool(on),), daemon=True).start()
+        return {"fullscreen": bool(on)}
+
+    @property
+    def bag(self) -> List[str]:
+        return caddie.clean_bag(self.store.get("bag"))
+
+    @property
+    def auto_club(self) -> bool:
+        return self.mode is PlayMode.LOCAL and bool(self.store.get("autoClub", True))
+
+    def set_range_target(self, yards: Any) -> Dict[str, Any]:
+        self.store.set("rangeTarget", self.range.set_target(yards))
+        self._follow_the_caddie()
+        return self.range_status()
+
+    def choose_range_club(self, club: str) -> Dict[str, Any]:
+        if club not in caddie.CLUBS:
+            raise ValueError("That is not a club")
+        self.set_club(club)
+        return self.range_status()
+
+    def set_auto_club(self, on: bool) -> Dict[str, Any]:
+        self.store.set("autoClub", bool(on))
+        self._follow_the_caddie()
+        return self.range_status()
+
+    def set_bag(self, names: Any) -> Dict[str, Any]:
+        self.store.set("bag", caddie.clean_bag(names if isinstance(names, list) else None))
+        self._follow_the_caddie()
+        return self.range_status()
+
+    def _follow_the_caddie(self) -> None:
+        """Change to the suggested club, when asked to choose automatically.
+
+        Only when something the player did calls for it. Re-deciding after
+        every shot would change the club in their hands because their average
+        moved by a yard.
+        """
+
+        if not self.auto_club:
+            return
+        distances = caddie.carries(caddie.known_carries(self.shots.everything()))
+        club = caddie.suggest(self.range.target, self.bag, distances)
+        if club and club != self.shots.club:
+            self.shots.set_club(club)
+            self._tell_pitrac_the_club()
 
     def set_range_conditions(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         return {
@@ -755,7 +1019,14 @@ class CompanionService:
 
     # --- Connecting -------------------------------------------------------
 
-    def connect(self, device_id: str = "") -> Dict[str, Any]:
+    def connect(self, device_id: str = "", take_over: bool = False) -> Dict[str, Any]:
+        """Connect to a paired enclosure.
+
+        ``take_over`` is someone at this computer choosing it: PiTrac lets go of
+        whichever of its other paired computers it is talking to. Without it,
+        that other computer keeps PiTrac and this one is told so.
+        """
+
         # A fresh attempt supersedes whatever a previous one recorded here.
         # Kept separate from client.last_error because these raise before a
         # CompanionLinkClient exists to hold one.
@@ -827,7 +1098,11 @@ class CompanionService:
             on_state=self._on_link_state,
             on_enclosure_status=self._on_enclosure_status,
             fallback_hosts=candidates[1:],
+            # Looked up every time, because it depends on which network this
+            # computer is on, and moving between them is the whole situation.
+            more_hosts=discovery.setup_addresses,
             expected_device_id=device_id,
+            take_over=take_over,
         )
         with self._lock:
             self._link = client
@@ -839,30 +1114,42 @@ class CompanionService:
     def disconnect(self) -> None:
         with self._lock:
             client, self._link = self._link, None
+            self._was_linked = False
+            # Another enclosure, or none: what the last one said is not news.
+            self._pi_status = {}
         if client is not None:
             client.stop()
+        self.stop_camera_view()
 
     def _on_enclosure_status(self, payload: Dict[str, Any]) -> None:
         with self._lock:
             self._pi_status = dict(payload)
+            stale = self._reported_simulator
+        # A simulator that closes does not say so to anyone, so each of the
+        # enclosure's regular reports is a chance to notice. Only if something
+        # changed: this must never answer a report with nothing new.
+        if stale is not None and self.simulator_status() != stale:
+            self._report_simulator_state()
 
     # --- The simulator on this computer -----------------------------------
 
     def connect_simulator(self) -> bool:
         simulator = self.simulator
+        if simulator is None:
+            self._report_simulator_state()
+            return False
+        retired = None
         with self._lock:
             session = self._session
             if session is not None and session.simulator is not simulator:
-                session.close()
-                session = None
+                retired, session = session, None
             if session is None:
-                session = SimulatorSession(
-                    simulator,
-                    self.simulator_host,
-                    self.simulator_ports[simulator],
-                    on_message=self._on_simulator_message,
-                )
+                session = self._new_session(simulator)
                 self._session = session
+        # Closed outside the lock: closing waits up to two seconds for the old
+        # reader thread, and status reads were waiting behind it.
+        if retired is not None:
+            retired.close()
 
         connected = session.ensure_connected()
         if not connected:
@@ -871,6 +1158,75 @@ class CompanionService:
             self._last_simulator_error = None
         self._report_simulator_state()
         return connected
+
+    def _new_session(self, simulator: Simulator) -> SimulatorSession:
+        port = self.simulator_ports[simulator]
+        if simulator is Simulator.OGS:
+            return opengolfsim.OpenGolfSimSession(
+                self.simulator_host, port,
+                on_message=self._on_opengolfsim_message, on_result=self._on_shot_played,
+                on_late_answer=self._on_late_answer, on_lost=self._on_simulator_lost,
+            )
+        return SimulatorSession(
+            simulator, self.simulator_host, port, on_message=self._on_simulator_message,
+            on_late_answer=self._on_late_answer, on_lost=self._on_simulator_lost,
+        )
+
+    def _on_opengolfsim_message(self, message: Dict[str, Any]) -> None:
+        """It speaks its own language, so nothing of it is passed to PiTrac as
+        it stands. The club in hand is, in the words PiTrac knows."""
+
+        if message.get("type") != "player":
+            return
+        club = opengolfsim.club_of(message)
+        if club:
+            self.shots.set_club(club)
+            self._tell_pitrac_the_club()
+
+    def _on_shot_played(self, shot_id: str, result: Dict[str, float], current: bool) -> None:
+        """The simulator finished with a shot, and said where it went."""
+
+        self._learn(shot_id, dict(result, outcome=PLAYED, delivered=True))
+        if current:
+            self._prove_the_simulator()
+
+    def _on_late_answer(self, shot_id: str, delivery: Delivery) -> None:
+        """A shot was answered after it had been given up on."""
+
+        self._learn(shot_id, {"outcome": delivery.outcome, "delivered": _as_delivered(delivery)})
+        if delivery.outcome == ACCEPTED and self.mode is PlayMode.GSPRO:
+            self._prove_the_simulator()
+        elif delivery.outcome == REJECTED:
+            with self._lock:
+                self._test_shot_accepted = False
+                self._last_simulator_error = SIM_REJECTED_SHOT.as_dict(delivery.message)
+            self._report_simulator_state()
+
+    def _on_simulator_lost(self) -> None:
+        """Whatever was shown about that connection was about that connection."""
+
+        with self._lock:
+            news, self._test_shot_accepted = self._test_shot_accepted, False
+        if news:
+            self._report_simulator_state()
+
+    def _learn(self, shot_id: str, found: Dict[str, Any]) -> None:
+        if not shot_id:
+            return
+        if not self.shots.amend(shot_id, **found):
+            # Heard about before it was even written down.
+            with self._lock:
+                self._landed_early[shot_id] = found
+
+    def _prove_the_simulator(self) -> None:
+        """A real swing that counted proves more than any test shot could."""
+
+        with self._lock:
+            news = not self._test_shot_accepted
+            self._test_shot_accepted = True
+            self._last_simulator_error = None
+        if news:
+            self._report_simulator_state()
 
     def _on_simulator_message(self, payload: Dict[str, Any]) -> None:
         # The simulator tells the launch monitor when the player changes club.
@@ -886,62 +1242,170 @@ class CompanionService:
     def _forward_shot(self, sequence: int, simulator: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         """A shot arriving from the enclosure. Deliver it now or lose it honestly."""
 
+        counts = self._is_swing(simulator, payload)
+        self._note_the_ball(payload, counts)
+        if self.mode is PlayMode.LOCAL:
+            return self._capture_locally(simulator, payload)
+
+        if simulator and simulator != Simulator.GSPRO.value:
+            # What travels over the link is one simulator's own protocol, and
+            # GSPro's is the only one anything here understands. Sending
+            # another on would be noise at best.
+            delivery = Delivery(UNDELIVERED, SIM_FORMAT_MISMATCH.failed)
+            return self._account_for(payload, simulator, counts, delivery, SIM_FORMAT_MISMATCH)
+
         session = self._session
         if session is None or not session.connected:
             if not self.connect_simulator():
-                with self._lock:
-                    self._shots_lost += 1
                 # The golfer hit a ball and PiTrac measured it. That the
                 # simulator is not running is a fact about the simulator, not
-                # about the shot, so it is kept and drawn like any other. The
-                # other failure path already did this; this one did not, and a
-                # shot hit while GSPro was closed disappeared entirely.
-                self._record_shot(payload, simulator, delivered=False)
-                self._report_simulator_state()
-                return {
-                    "accepted": False,
-                    "code": SIM_NOT_RUNNING.code,
-                    "message": SIM_NOT_RUNNING.failed,
-                }
+                # about the shot, so it is kept and drawn like any other.
+                return self._account_for(
+                    payload, simulator, counts,
+                    Delivery(UNDELIVERED, SIM_NOT_RUNNING.failed), SIM_NOT_RUNNING)
             session = self._session
 
-        seen_before = getattr(session, "messages_seen", 0)
+        if not counts:
+            return self._pass_on(session, payload)
+
+        shot_id = uuid.uuid4().hex
+        try:
+            # What the simulator says, not whether the write succeeded. A write
+            # to a program that has gone succeeds, and one that is refused is
+            # answered just as promptly as one that is taken.
+            delivery = session.deliver(payload, shot_id)
+        except OSError as exc:
+            return self._account_for(
+                payload, simulator, counts, Delivery(UNDELIVERED, str(exc)), SIM_NOT_RUNNING)
+        return self._account_for(
+            payload, simulator, counts, delivery,
+            SIM_REJECTED_SHOT if delivery.outcome == REJECTED else None, shot_id)
+
+    def _pass_on(self, session: SimulatorSession, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """Something from PiTrac that is not a swing: mostly, whether there is a ball."""
+
+        if self.mode is PlayMode.OGS:
+            session.set_ready(bool(self._ball_detected))
+            # PiTrac forgets the club whenever its connection drops, and says
+            # hello again with one of these.
+            self._tell_pitrac_the_club()
+            return {"accepted": True, "message": ""}
         try:
             session.send(payload)
-            # A write to a socket whose peer has gone away succeeds: it lands
-            # in the kernel buffer and the reset arrives afterwards. Reporting
-            # on the write alone means the first shot after a simulator crash
-            # is announced as delivered when nobody received it, and the
-            # golfer is told their shot counted when it did not. Give the
-            # reader a moment to notice, and believe it if it does.
-            acknowledged = self._settle_delivery(session, seen_before)
-            if not session.connected:
-                raise OSError("the simulator closed the connection")
         except OSError as exc:
-            with self._lock:
-                self._shots_lost += 1
-                self._last_simulator_error = SIM_NOT_RUNNING.as_dict(str(exc))
-            self._record_shot(payload, simulator, delivered=False)
-            self._report_simulator_state()
             return {"accepted": False, "code": SIM_NOT_RUNNING.code, "message": str(exc)}
+        return {"accepted": True, "message": ""}
+
+    def _account_for(
+        self,
+        payload: Dict[str, Any],
+        simulator: str,
+        counts: bool,
+        delivery: Delivery,
+        problem=None,
+        shot_id: str = "",
+    ) -> Dict[str, Any]:
+        """Keep a swing, with what became of it, and say so to everyone who asks."""
 
         with self._lock:
-            self._shots_delivered += 1
-            self._last_shot_at = time.time()
-        self._record_shot(payload, simulator, delivered=True)
-        # "Acknowledged" means the simulator answered after this shot was sent.
-        # It is not correlated to *this* shot -- neither protocol carries an id
-        # to match on -- so it is reported as what it is rather than dressed up
-        # as proof the shot was scored.
-        return {
-            "accepted": True,
-            "acknowledged": acknowledged,
-            "message": "{} to {}".format(
-                "delivered" if acknowledged else "sent", self.simulator.label),
+            if problem is not None:
+                self._shots_lost += counts
+                self._last_simulator_error = problem.as_dict(delivery.message)
+            elif counts:
+                self._shots_delivered += 1
+                self._last_shot_at = time.time()
+        self._record_shot(payload, simulator, _as_delivered(delivery), delivery.outcome, shot_id)
+        with self._lock:
+            early = self._landed_early.pop(shot_id, None)
+        if early:
+            self.shots.amend(shot_id, **early)
+        if delivery.outcome == ACCEPTED and self.mode is PlayMode.GSPRO:
+            # GSPro's yes is the yes. OpenGolfSim says yes to everything, and
+            # what counts there is being told where the ball went.
+            self._prove_the_simulator()
+        elif problem is not None:
+            if delivery.outcome == REJECTED:
+                with self._lock:
+                    self._test_shot_accepted = False
+            self._report_simulator_state()
+        answer = {
+            "accepted": problem is None,
+            "acknowledged": delivery.outcome in (PLAYED, ACCEPTED),
+            "outcome": delivery.outcome,
+            "message": delivery.message,
         }
+        if problem is not None:
+            answer["code"] = problem.code
+        return answer
 
-    def _record_shot(self, payload: Dict[str, Any], simulator: str, delivered: bool) -> None:
+    def _note_the_ball(self, payload: Dict[str, Any], swing: bool) -> None:
+        options = payload.get("ShotDataOptions")
+        if swing:
+            self._ball_detected = False
+        elif isinstance(options, dict) and "LaunchMonitorBallDetected" in options:
+            self._ball_detected = bool(options["LaunchMonitorBallDetected"])
+
+    def _capture_locally(self, simulator: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """Keep a shot for the range here. Nothing else has to be running."""
+
+        if not self._is_swing(simulator, payload):
+            # PiTrac sends these when it connects and as balls come and go, and
+            # forgets the club whenever its connection drops.
+            self._tell_pitrac_the_club()
+            return {"accepted": True, "message": ""}
+
+        captured = self._record_shot(payload, simulator, delivered=None, outcome=LOCAL)
+        with self._lock:
+            if captured:
+                self._shots_delivered += 1
+                self._last_shot_at = time.time()
+            else:
+                self._shots_lost += 1
+        self._report_simulator_state()
+        if not captured:
+            return {"accepted": False, "code": CFG_WRITE_FAILED.code,
+                    "message": CFG_WRITE_FAILED.failed}
+        return {"accepted": True, "acknowledged": True, "message": "recorded on the Local Range"}
+
+    def _is_swing(self, simulator: str, payload: Dict[str, Any]) -> bool:
+        """Whether this message is a ball being hit, rather than a heartbeat."""
+
+        from ..pi.relay import is_shot_message
+
+        return is_shot_message(self._protocol(simulator), payload)
+
+    @staticmethod
+    def _protocol(simulator: str) -> Simulator:
+        try:
+            return Simulator(simulator)
+        except ValueError:
+            return Simulator.GSPRO
+
+    def _tell_pitrac_the_club(self, club: Optional[str] = None) -> None:
+        """Say which club is in hand, as GSPro would.
+
+        PiTrac measures a putt with different camera and strobe settings, and
+        the only thing that tells it to is a simulator. On the Local Range this
+        is the simulator.
+        """
+
+        client = self._link
+        if client is None:
+            return
+        client.send_simulator_message({
+            "Code": 201,
+            "Message": "Easy-Connect player information",
+            "Player": {"Club": shotlog.simulator_club(self.shots.club if club is None else club)},
+        })
+
+    def _record_shot(
+        self, payload: Dict[str, Any], simulator: str, delivered: Optional[bool],
+        outcome: str = "", shot_id: str = "",
+    ) -> bool:
         """Keep the shot, with the club. Never let logging break shot delivery.
+
+        Returns whether it was saved. One that could not be is still drawn: a
+        full disk is no reason to lose the flight as well as the record.
 
         The range is fed from here too, so a shot appears on it whether or not
         a simulator was listening. Both are wrapped: a shot that reached the
@@ -965,19 +1429,25 @@ class CompanionService:
         # relay already knows the difference; this now asks it.
         ball = self._ball_for_history(simulator, payload)
         if ball is None:
-            return
+            return False
 
+        flown = None
         try:
-            shot = self.shots.record(
-                payload, simulator or self.simulator.value,
-                delivered=delivered, ball=ball,
-            )
-        except Exception:
-            return
-        try:
-            self.range.record(shot.ball, shot.club)
+            flown = self.range.record(ball, self.shots.club)
         except Exception:
             pass
+        saved = True
+        try:
+            self.shots.record(
+                payload,
+                self.mode.value,
+                delivered=delivered, ball=ball, flight=flown, outcome=outcome, shot_id=shot_id,
+            )
+            self._capture_error = ""
+        except Exception as exc:
+            saved = False
+            self._capture_error = str(exc) or exc.__class__.__name__
+        return saved
 
     def _ball_for_history(self, simulator: str, payload: Dict[str, Any]):
         """The ball data for a completed swing, or None if this is not one.
@@ -986,14 +1456,7 @@ class CompanionService:
         another, so the numbers are held until the swing is actually taken.
         """
 
-        from ..models import Simulator as _Simulator
-        from ..pi.relay import is_shot_message
         from .shotlog import ball_from_shot
-
-        try:
-            which = _Simulator(simulator) if simulator else self.simulator
-        except ValueError:
-            which = self.simulator
 
         measured = ball_from_shot(payload)
         if measured:
@@ -1001,7 +1464,7 @@ class CompanionService:
                 self._pending_ball = measured
                 self._pending_ball_at = time.monotonic()
 
-        if not is_shot_message(which, payload):
+        if not self._is_swing(simulator, payload):
             return None
 
         with self._lock:
@@ -1022,38 +1485,22 @@ class CompanionService:
         self._pending_ball = {}
         self._pending_ball_at = 0.0
 
-    #: How long to wait after writing a shot for the connection to prove it is
-    #: still there. Short: a golf shot is in the air for seconds, and half of
-    #: one is invisible next to being told a lie about it.
-    DELIVERY_CONFIRM_SECONDS = 0.5
-    DELIVERY_POLL_SECONDS = 0.05
-
-    def _settle_delivery(self, session, seen_before: int) -> bool:
-        """Wait just long enough to know whether the shot really landed.
-
-        Exits the moment the simulator says anything back, which is the normal
-        case and takes milliseconds. Only a simulator that acknowledges nothing
-        costs the full wait, and only a dead one reaches the end of it.
-        """
-
-        deadline = time.monotonic() + self.DELIVERY_CONFIRM_SECONDS
-        while time.monotonic() < deadline:
-            if not session.connected:
-                return False
-            if session.messages_seen != seen_before:
-                return True
-            time.sleep(self.DELIVERY_POLL_SECONDS)
-        # Still connected, but it said nothing. The shot went out; whether it
-        # was taken is not something this can honestly claim.
-        return False
-
     def check_simulator(self) -> Dict[str, Any]:
+        if self.mode is PlayMode.LOCAL:
+            # The one thing that can be wrong here is saving, so save something.
+            try:
+                self.shots.set_club(self.shots.club)
+                self._capture_error = ""
+            except Exception as exc:
+                self._capture_error = str(exc) or exc.__class__.__name__
         self.connect_simulator()
         return self.status()
 
     def send_test_shot(self) -> Dict[str, Any]:
         """Send one deliberate shot. The user is warned before this is called."""
 
+        if self.mode is PlayMode.LOCAL:
+            raise ValueError("The Local Range has no simulator to send a test shot to")
         if not self.connect_simulator():
             with self._lock:
                 self._test_shot_accepted = False
@@ -1074,20 +1521,42 @@ class CompanionService:
         client = self._link
         if client is None or not client.connected:
             return
-        client.send_simulator_status(self.simulator_status())
+        status = self.simulator_status()
+        with self._lock:
+            self._reported_simulator = status
+        client.send_simulator_status(status)
 
     # --- Reporting --------------------------------------------------------
 
     def simulator_status(self) -> Dict[str, Any]:
+        mode = self.mode
+        if mode is PlayMode.LOCAL:
+            error = self._capture_error
+            return {
+                "simulator": mode.value,
+                "simulatorLabel": mode.label,
+                # Nothing has to be opened or connected to, so the only way
+                # this is not ready is if shots cannot be saved.
+                "connected": True,
+                "ready": not error,
+                "local": True,
+                "testShotAccepted": False,
+                "message": (
+                    "Shots cannot be saved: {}".format(error) if error
+                    else "Recording on this computer"
+                ),
+                "errorCode": CFG_WRITE_FAILED.code if error else "",
+            }
         with self._lock:
             session = self._session
             accepted = self._test_shot_accepted
             error = dict(self._last_simulator_error) if self._last_simulator_error else None
         connected = bool(session and session.connected)
         return {
-            "simulator": self.simulator.value,
-            "simulatorLabel": self.simulator.label,
+            "simulator": mode.value,
+            "simulatorLabel": mode.label,
             "connected": connected,
+            "endpoint": "{}:{}".format(self.simulator_host, self.simulator_ports[mode.simulator]),
             "ready": connected and accepted,
             "testShotAccepted": accepted,
             "message": (error or {}).get("failed", "")
@@ -1108,13 +1577,14 @@ class CompanionService:
         # Only the enclosure knows whether its cameras are attached, its
         # calibration is present, and its measurement program is running, so
         # this step is answered from the enclosure's own self-test.
-        measuring, measuring_detail = self._enclosure_measuring(linked, pi_status)
-        steps = [
+        measuring, measuring_detail, measuring_next = self._enclosure_measuring(linked, pi_status)
+        steps: List[Dict[str, Any]] = [
             {
                 "key": "pitrac",
                 "title": "PiTrac is measuring",
                 "ok": measuring,
                 "detail": measuring_detail,
+                "next": measuring_next,
             },
             {
                 "key": "link",
@@ -1126,7 +1596,16 @@ class CompanionService:
                     else "Not connected"
                 ),
             },
-            {
+        ]
+        if self.mode is PlayMode.LOCAL:
+            steps.append({
+                "key": "capture",
+                "title": "Shots are being recorded",
+                "ok": simulator["ready"],
+                "detail": simulator["message"],
+            })
+        else:
+            steps += [{
                 "key": "simulator",
                 "title": "{} is connected".format(self.simulator.label),
                 "ok": simulator["connected"],
@@ -1141,35 +1620,51 @@ class CompanionService:
                     if simulator["ready"]
                     else "Not confirmed yet"
                 ),
-            },
-        ]
+            }]
         for step in steps:
             step["blocking"] = not step["ok"]
         return steps
 
-    #: Enclosure self-test checks this computer cannot evaluate for itself.
-    ENCLOSURE_CHECKS = ("hardware", "cameras", "calibration", "pitracMeasurement", "pitracTarget")
+    #: What this computer knows for itself, better than it can be told.
+    OUR_OWN_CHECKS = ("companion", "simulator")
+
+    #: What play has always depended on, for an enclosure too old to say which
+    #: of its checks are critical.
+    ENCLOSURE_CHECKS = (
+        "hardware", "cameras", "pitracWeb", "calibration", "strobe",
+        "pitracMeasurement", "pitracTarget",
+    )
 
     def _enclosure_measuring(self, linked: bool, pi_status: Dict[str, Any]):
         """Whether the enclosure says it can actually measure a shot."""
 
         if not linked:
-            return False, "Not connected to PiTrac"
+            return False, "Not connected to PiTrac", ""
 
         report = pi_status.get("selfTest")
         if not report:
             # The enclosure pushes its state on connecting; until it arrives,
             # this is genuinely unknown and must not be shown as fine.
-            return False, "Waiting for the enclosure"
+            return False, "Waiting for the enclosure", ""
 
+        # Everything the enclosure itself says stops play, rather than a list of
+        # names kept here. The list missed the models, the memory card, the heat
+        # and the power, and would have missed whatever was added next.
         failing = [
             check
             for check in report.get("checks", [])
-            if check.get("key") in self.ENCLOSURE_CHECKS and check.get("status") != "pass"
+            if check.get("status") != "pass"
+            and check.get("key") not in self.OUR_OWN_CHECKS
+            and (check.get("critical") or check.get("key") in self.ENCLOSURE_CHECKS)
         ]
         if failing:
-            return False, failing[0].get("detail") or failing[0].get("title", "")
-        return True, "The launch monitor is running"
+            first = failing[0]
+            return (
+                False,
+                first.get("detail") or first.get("title", ""),
+                (first.get("error") or {}).get("nextStep", ""),
+            )
+        return True, "The launch monitor is running", ""
 
     def state(self) -> State:
         """The one word shown on this computer, derived from the chain.
@@ -1198,7 +1693,9 @@ class CompanionService:
             return State.SETUP_REQUIRED
         if not steps.get("pitrac", False):
             return State.RECOVERY_REQUIRED
-        if not steps.get("simulator", False):
+        if not steps.get("capture", True):
+            return State.RECOVERY_REQUIRED
+        if not steps.get("simulator", True):
             return State.SIMULATOR_ACTION_REQUIRED
         # Everything works except an acknowledged test shot.
         return State.CONNECTED
@@ -1224,7 +1721,9 @@ class CompanionService:
         client = self._link
         if client is None or not client.connected:
             raise EasyConnectError(LINK_NOT_FOUND, "not connected to PiTrac")
-        reply = client.call(name, arguments or {})
+        reply = client.call(
+            name, arguments or {}, timeout=COMMAND_TIMEOUTS.get(name, COMMAND_TIMEOUT)
+        )
         if reply is None:
             raise EasyConnectError(LINK_NOT_FOUND, "PiTrac did not answer")
         if not reply.get("ok"):
@@ -1235,12 +1734,50 @@ class CompanionService:
             )
         return reply.get("data") or {}
 
+    def _on_its_own_wifi(self, linked: bool) -> bool:
+        """Whether the PiTrac being looked for is on, but on its setup Wi-Fi.
+
+        Looked for in the background and only while it is missing, because it
+        costs this computer's radio a few seconds.
+        """
+
+        device_id = self.store.get("activeDeviceId") or ""
+        now = time.monotonic()
+        with self._lock:
+            if linked or not device_id or self._wifi_in_range is None:
+                self._missing_since, self._setup_wifi_seen = None, ""
+                return False
+            if self._missing_since is None:
+                self._missing_since = now
+                self._look_nearby_at = now + LOOK_NEARBY_AFTER
+            if now >= self._look_nearby_at and not self._looking_nearby:
+                self._looking_nearby = True
+                threading.Thread(target=self._look_nearby, args=(device_id,), daemon=True).start()
+            return self._setup_wifi_seen == device_id
+
+    def _look_nearby(self, device_id: str) -> None:
+        seen = None
+        try:
+            seen = self._wifi_in_range("PiTrac-{}".format(device_id))
+        finally:
+            with self._lock:
+                self._looking_nearby = False
+                now = time.monotonic()
+                missing = now - (self._missing_since or now)
+                self._look_nearby_at = now + (
+                    LOOK_NEARBY_EVERY if missing < LOOK_NEARBY_RARELY else LOOK_NEARBY_RARELY)
+                if seen is not None and self._missing_since is not None:
+                    self._setup_wifi_seen = device_id if seen else ""
+
     def status(self) -> Dict[str, Any]:
         client = self._link
         state = self.state()
+        linked = bool(client and client.connected)
         with self._lock:
             delivered, lost, last_shot = self._shots_delivered, self._shots_lost, self._last_shot_at
-            pi_status = dict(self._pi_status)
+            # Only while linked: the last report from an enclosure that has
+            # gone -- its shot images, Wi-Fi, cameras -- read as current.
+            pi_status = dict(self._pi_status) if linked else {}
         chain = self.chain()
         blocking = next((step for step in chain if step["blocking"]), None)
 
@@ -1268,8 +1805,9 @@ class CompanionService:
             "headline": state.headline,
             "detail": state.detail,
             "ready": state is State.READY_TO_PLAY,
-            "simulator": self.simulator.value,
-            "simulatorLabel": self.simulator.label,
+            "simulator": self.mode.value,
+            "simulatorLabel": self.mode.label,
+            "playModes": self.play_modes(),
             "simulatorStatus": self.simulator_status(),
             "chain": chain,
             "nextStep": blocking["title"] if blocking else "",
@@ -1284,9 +1822,11 @@ class CompanionService:
                 for key, value in sorted(self.paired_enclosures.items())
             ],
             "activeDeviceId": self.store.get("activeDeviceId", ""),
+            "onSetupWifi": self._on_its_own_wifi(linked),
             "setupComplete": bool(self.store.get("setupComplete")),
             "dashboardUrl": self._dashboard_url(),
             "update": self._update_status(),
+            "oldEnclosure": self._old_enclosure_status(client),
             "shotLog": self.shots.status(),
             "shots": shots,
         }
@@ -1431,6 +1971,7 @@ class CompanionService:
             )
             return {
                 "state": self._desktop_update_state.value,
+                "installWhenReady": self._install_when_ready,
                 "installedVersion": self.version,
                 "availableVersion": self._desktop_update_available_version,
                 "detail": self._desktop_update_detail,
@@ -1472,7 +2013,8 @@ class CompanionService:
         runs. A cache hit makes this a no-op; force is deliberately not used
         here, so this never fights a check already legitimately in flight."""
 
-        self._schedule_update_check()
+        if self.updates_published:
+            self._schedule_update_check()
 
     def download_desktop_update(self) -> Dict[str, Any]:
         """Start the background download-verify-stage sequence.
@@ -1534,6 +2076,9 @@ class CompanionService:
                 return
             self._desktop_update_state = state
             self._desktop_update_detail = detail
+            # The press it was waiting on has had its answer. Left set, the
+            # button stayed a disabled "Getting it ready…" with no reason.
+            self._install_when_ready = False
 
     def _download_desktop_update_worker(self, operation: int) -> None:
         transaction_root = None
@@ -1843,7 +2388,11 @@ class CompanionService:
         status["versionsMatch"] = (
             not enclosure_version or enclosure_version == self.version
         )
-        plan = coordinate_update(checked, enclosure_version, pending_target)
+        if self.updates_published:
+            plan = coordinate_update(checked, enclosure_version, pending_target)
+        else:
+            plan = self._private_update_plan(enclosure_version)
+            status["detail"] = plan.detail
         status["coordination"] = plan.as_dict()
         status["desktop"] = self._desktop_update_payload()
         # Forget the saved plan once it is finished -- either both halves
@@ -1854,8 +2403,24 @@ class CompanionService:
             self._remember_update_target("")
         return status
 
+    def _private_update_plan(self, enclosure_version: str) -> UpdateCoordination:
+        """Nothing to download, but the two halves should still match."""
+
+        if enclosure_version and enclosure_version != self.version:
+            return UpdateCoordination(
+                "blocked", self.version, enclosure_version, "", "",
+                detail=(
+                    "PiTrac is running {} and this app is {}. Install both from the same "
+                    "kit so they match."
+                ).format(enclosure_version, self.version),
+            )
+        return UpdateCoordination(
+            "private", self.version, enclosure_version, "", "",
+            detail="New versions come as an installer. There is nothing to check for.",
+        )
+
     def check_for_updates(self) -> Dict[str, Any]:
-        started = self._schedule_update_check(force=True)
+        started = self.updates_published and self._schedule_update_check(force=True)
         status = self._update_status()
         status["checkStarted"] = started
         return status
@@ -1956,20 +2521,172 @@ class CompanionService:
             ).format(target),
         }
 
+    # --- Enclosures too old to talk to ----------------------------------
+
+    def _old_enclosure_status(self, client) -> Optional[Dict[str, Any]]:
+        """An enclosure on link protocol 1 (0.4.x and before), if one answered.
+
+        Such an enclosure cannot be updated from here: its updater swaps
+        versions by creating a symlink in /usr/lib, which its own service
+        protections make read-only, so every attempt fails at the last step.
+        What is left is to say so and point at the one-time reinstall.
+        """
+
+        outdated = client.outdated_enclosure if client is not None else None
+        if outdated is None:
+            return None
+        return {"version": str(outdated.get("version", "")), "targetVersion": self.version}
+
+    # --- Updating both halves without being asked ----------------------
+
+    #: How often the autopilot looks at the plan. It only reads state; the
+    #: network checks run on their own, slower timer.
+    AUTO_UPDATE_SECONDS = 20.0
+    #: How long to leave a version alone after an attempt at it failed.
+    AUTO_RETRY_SECONDS = 30 * 60.0
+    #: How long a click on "Update now" waits for its download to be ready.
+    UPDATE_NOW_WAIT_SECONDS = 15 * 60.0
+
+    def _auto_update_loop(self) -> None:
+        while not self._update_check_stop.wait(self.AUTO_UPDATE_SECONDS):
+            try:
+                self.auto_update_step()
+            except Exception:
+                # Never let updating stop the app. The next step tries again.
+                pass
+
+    def _may_attempt(self, what: str, target: str, now: float) -> bool:
+        key = (what, target)
+        last = self._auto_attempts.get(key)
+        if last is not None and now - last < self.AUTO_RETRY_SECONDS:
+            return False
+        self._auto_attempts[key] = now
+        return True
+
+    def update_now(self) -> Dict[str, Any]:
+        """The person pressed "Update now": install this desktop's update.
+
+        Usually it is already downloaded and verified, because the autopilot
+        fetches it as soon as it is found, so this installs and restarts at
+        once. If it is not ready yet, it is fetched now and installed the
+        moment it is. Either way PiTrac follows by itself once the new copy is
+        running -- see auto_update_step.
+        """
+
+        if self.desktop_updates is None:
+            return {"started": False,
+                    "detail": "This copy runs from source; update it with git pull."}
+        with self._lock:
+            state = self._desktop_update_state
+            self._install_when_ready = True
+        if state is DesktopUpdateState.READY_TO_RESTART:
+            return self.install_and_restart()
+        plan = self._update_status().get("coordination") or {}
+        target = str(plan.get("targetVersion") or "")
+        if state not in _BUSY_DESKTOP_UPDATE_STATES and target:
+            if self.prepare_update(target).get("prepared"):
+                self.download_desktop_update()
+        threading.Thread(target=self._install_once_ready, daemon=True).start()
+        return {"started": True,
+                "detail": "Getting {} ready. Easy-Connect restarts by itself when it is.".format(
+                    target or "the update")}
+
+    def _install_once_ready(self) -> None:
+        deadline = time.monotonic() + self.UPDATE_NOW_WAIT_SECONDS
+        while time.monotonic() < deadline and not self._update_check_stop.wait(1.0):
+            with self._lock:
+                state = self._desktop_update_state
+                wanted = self._install_when_ready
+            if not wanted:
+                return
+            if state is DesktopUpdateState.READY_TO_RESTART:
+                self.install_and_restart()
+                return
+            if state not in _BUSY_DESKTOP_UPDATE_STATES and state not in (
+                DesktopUpdateState.AVAILABLE, DesktopUpdateState.IDLE,
+                DesktopUpdateState.CHECKING, DesktopUpdateState.UP_TO_DATE,
+            ):
+                # It failed. Leave the reason showing; the click can be repeated.
+                with self._lock:
+                    self._install_when_ready = False
+                return
+        # Waited long enough. Give the button back rather than leave it a
+        # disabled "Getting it ready…"; once the download is ready, a press
+        # installs at once.
+        with self._lock:
+            self._install_when_ready = False
+
+    def auto_update_step(self, now: Optional[float] = None) -> str:
+        """Take the next step of an update, if one is due. Returns what it did.
+
+        The order is the one the plan already enforces: this desktop first, to
+        the latest release, and only then PiTrac, to exactly the version this
+        desktop runs. PiTrac is never sent ahead of the desktop, and nothing
+        moves backwards.
+        """
+
+        if not self.updates_published:
+            return "off"
+        now = time.time() if now is None else now
+        status = self._update_status()
+        plan = status.get("coordination") or {}
+        phase = plan.get("phase")
+        target = str(plan.get("targetVersion") or "")
+
+        if phase == "desktop-update-required" and self.desktop_updates is not None and target:
+            with self._lock:
+                state = self._desktop_update_state
+                wanted = self._install_when_ready
+            if state is DesktopUpdateState.READY_TO_RESTART:
+                # Installing restarts the app, so it waits for the person to
+                # press "Update now" on the startup page.
+                if wanted:
+                    self.install_and_restart()
+                    return "installing"
+                return "ready-waiting-for-click"
+            if state in _BUSY_DESKTOP_UPDATE_STATES:
+                return "busy"
+            if not self._may_attempt("desktop", target, now):
+                return "waiting-to-retry"
+            # Fetched and verified ahead of the click, so the click is quick.
+            if self.prepare_update(target).get("prepared"):
+                self.download_desktop_update()
+                return "downloading"
+            return "not-prepared"
+
+        if phase == "pi-update-required" and target:
+            if not (self._link and self._link.connected):
+                return "waiting-for-pitrac"
+            if not self._may_attempt("pi", target, now):
+                return "waiting-to-retry"
+            result = self.apply_pi_update(target)
+            return "updating-pitrac" if result.get("started") else "pitrac-refused"
+        return "nothing-to-do"
+
     def _dashboard_url(self) -> str:
         """PiTrac's own dashboard, for anyone who wants the raw shot data."""
 
         from ..pi.pitrac import dashboard_url
 
+        client = self._link
         with self._lock:
-            reported = (self._pi_status or {}).get("dashboardUrl")
+            reported = (
+                (self._pi_status or {}).get("dashboardUrl")
+                if client is not None and client.connected else ""
+            )
         if reported:
             return reported
         client = self._link
         return dashboard_url(client.host) if client else ""
 
     def set_club(self, club: str) -> Dict[str, Any]:
-        return {"club": self.shots.set_club(club)}
+        chosen = self.shots.set_club(club)
+        if self.mode is PlayMode.LOCAL:
+            # Choosing one is also how to say "stop choosing for me".
+            self.store.set("autoClub", False)
+        if self.tells_pitrac_the_club:
+            self._tell_pitrac_the_club()
+        return {"club": chosen}
 
     def clear_shots(self) -> Dict[str, Any]:
         self.shots.clear()
@@ -1994,6 +2711,108 @@ class CompanionService:
         detected["dashboardUrl"] = base
         return detected
 
+    def camera_view(self, camera: Any) -> Dict[str, Any]:
+        """Start looking through camera 1 or 2, or stop looking (None).
+
+        Choosing the camera already open keeps it; choosing the other closes
+        the first, so PiTrac gets it back before the next one opens.
+        """
+
+        if camera in (None, "", 0, "0"):
+            self.stop_camera_view()
+            return {"state": "stopped", "camera": None}
+        try:
+            number = int(camera)
+        except (TypeError, ValueError):
+            raise ValueError("PiTrac has camera 1 and camera 2")
+        if number not in (1, 2):
+            raise ValueError("PiTrac has camera 1 and camera 2")
+        client = self._link
+        base = self._dashboard_url() if client is not None and client.connected else ""
+        if not base:
+            raise ValueError("Connect to PiTrac to look through its cameras.")
+        with self._camera_switch:
+            with self._camera_lock:
+                feed = self._camera_feed
+                if feed is not None and feed.camera == number and feed.running:
+                    return feed.info()
+                self._camera_feed, self._camera_opening = None, number
+            try:
+                if feed is not None:
+                    feed.stop()
+                fresh = CameraFeed(base, number).start()
+                with self._camera_lock:
+                    self._camera_feed = fresh
+            finally:
+                with self._camera_lock:
+                    self._camera_opening = None
+            return fresh.info()
+
+    def camera_frame(self, after: int = 0):
+        """The newest picture newer than `after`, if any, and the view's state.
+
+        Asking is what keeps the camera open; when the page stops asking, the
+        feed closes itself and the camera goes back to PiTrac.
+        """
+
+        with self._camera_lock:
+            feed, opening = self._camera_feed, self._camera_opening
+        if feed is None:
+            if opening is not None:
+                return None, {"state": "opening", "camera": opening, "frame": 0}
+            return None, {"state": "stopped", "camera": None, "frame": 0}
+        return feed.latest(after)
+
+    def _linked_dashboard_url(self) -> str:
+        client = self._link
+        return self._dashboard_url() if client is not None and client.connected else ""
+
+    def calibration_status(self) -> Dict[str, Any]:
+        return self.calibration.status()
+
+    def calibrate(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        """One step of PiTrac's calibration; see calibration.py."""
+
+        action = str(body.get("action", ""))
+        camera = body.get("camera")
+        if action == "strobe":
+            return self.calibration.start_strobe(str(body.get("ledType") or "v3"))
+        if action == "measure-strobe":
+            return self.calibration.measure_strobe()
+        if action == "stop-measuring":
+            return self.calibration.stop_measuring()
+        if action == "lens":
+            # PiTrac takes its lens pictures from the camera feed, so the
+            # feed has to be showing that camera before it starts -- with
+            # nothing open it would try to open the camera a second way.
+            info = self.camera_view(camera)
+            deadline = time.monotonic() + 25
+            while info.get("state") == "opening" and time.monotonic() < deadline:
+                time.sleep(0.25)
+                info = self.camera_frame(0)[1]
+            if info.get("state") != "live":
+                raise ValueError(info.get("error") or "The camera did not open.")
+            return self.calibration.start_lens(camera)
+        if action == "stop-lens":
+            return self.calibration.stop(camera, "distortion")
+        if action in ("check-ball", "ball"):
+            # PiTrac opens the cameras itself for this, and refuses one that
+            # is being looked through.
+            self.stop_camera_view()
+            if action == "check-ball":
+                return self.calibration.check_ball(camera)
+            return self.calibration.start_ball(camera)
+        if action == "stop-ball":
+            return self.calibration.stop(camera, "ball")
+        raise ValueError("Unknown calibration step")
+
+    def stop_camera_view(self) -> None:
+        with self._camera_switch:
+            with self._camera_lock:
+                feed, self._camera_feed = self._camera_feed, None
+            if feed is not None:
+                feed.stop()
+
     def close(self) -> None:
         self._update_check_stop.set()
         self.disconnect()
@@ -2001,6 +2820,14 @@ class CompanionService:
             session, self._session = self._session, None
         if session is not None:
             session.close()
+
+
+def _as_delivered(delivery: Delivery) -> Optional[bool]:
+    """Yes, no, or nobody said."""
+
+    if delivery.outcome in (PLAYED, ACCEPTED):
+        return True
+    return None if delivery.outcome == UNKNOWN else False
 
 
 def _post(url: str, body: Optional[Dict[str, Any]], timeout: float = 10.0) -> Dict[str, Any]:

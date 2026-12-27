@@ -19,6 +19,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence
@@ -36,6 +37,10 @@ from .backend import (
 )
 
 PROFILE_PREFIX = "easyconnect-"
+#: On a profile that has not proved itself. See ``adopt``.
+PROVISIONAL_SUFFIX = "-new"
+#: On the second of two networks that share a name.
+OTHER_SUFFIX = "-other"
 HOTSPOT_PROFILE = PROFILE_PREFIX + "setup"
 WIFI_DEVICE = "wlan0"
 AVAHI_SERVICE_FILE = Path("/etc/avahi/services/pitrac-easy-connect.service")
@@ -108,10 +113,60 @@ def split_terse(line: str) -> List[str]:
     return fields
 
 
+def is_wpa3_only(nmcli_security: str) -> bool:
+    modes = set((nmcli_security or "").upper().split())
+    return "WPA3" in modes and not modes & {"WPA1", "WPA2", "WPA"}
+
+
+def keyfile_escape(value: str) -> str:
+    """Write a value the way a NetworkManager keyfile reads it back.
+
+    Keyfiles give a backslash a meaning and drop leading spaces, and both are
+    ordinary characters in a passphrase. Unescaped, such a password was saved
+    as a different one and refused by a router it was right for.
+    """
+
+    escaped = value.replace("\\", "\\\\")
+    spaces = len(escaped) - len(escaped.lstrip(" "))
+    return "\\s" * spaces + escaped[spaces:]
+
+
+def adopted_name(main: str, saved, replacing: str, keep: str) -> str:
+    """Which of a network name's two places a proved profile goes into."""
+
+    other = main + OTHER_SUFFIX
+    if replacing in (main, other):
+        return replacing
+    for name in (main, other):
+        if name not in saved:
+            return name
+    return other if keep == main else main
+
+
 class NmcliBackend(PiBackend):
     def __init__(self, device: str = WIFI_DEVICE, sudo: bool = False):
         self.device = device
         self._sudo = sudo
+        #: Short-lived answers to questions the service asks many times a
+        #: second; see _remember and the wrappers at the end of this module.
+        self._cache: Dict[str, tuple] = {}
+        self._cache_lock = threading.Lock()
+
+    def _remember(self, key: str, seconds: float, compute):
+        now = time.monotonic()
+        with self._cache_lock:
+            hit = self._cache.get(key)
+            if hit is not None and now - hit[0] < seconds:
+                return hit[1]
+        value = compute()
+        with self._cache_lock:
+            self._cache[key] = (time.monotonic(), value)
+        return value
+
+    def _forget(self, *keys: str) -> None:
+        with self._cache_lock:
+            for key in keys or list(self._cache):
+                self._cache.pop(key, None)
 
     def _nmcli(self, *args: str, timeout: float = 30.0, check: bool = True):
         command = ["nmcli", *args]
@@ -182,6 +237,7 @@ class NmcliBackend(PiBackend):
                 security=classify_security(fields[2]),
                 in_use=fields[3].strip() == "*",
                 frequency_mhz=frequency,
+                wpa3_only=is_wpa3_only(fields[2]),
             )
             # A router broadcasting on both bands appears twice. Show the
             # strongest, and keep the in-use flag from whichever entry has it.
@@ -195,6 +251,7 @@ class NmcliBackend(PiBackend):
                     strongest[ssid].security,
                     True,
                     strongest[ssid].frequency_mhz,
+                    wpa3_only=strongest[ssid].wpa3_only,
                 )
         return sorted(strongest.values(), key=lambda item: item.signal, reverse=True)
 
@@ -312,11 +369,18 @@ class NmcliBackend(PiBackend):
         return "{}{}-{}".format(PROFILE_PREFIX, slug, digest)
 
     def connect(
-        self, ssid: str, password: Optional[str], hidden: bool = False, timeout: float = 45.0
+        self,
+        ssid: str,
+        password: Optional[str],
+        hidden: bool = False,
+        timeout: float = 45.0,
+        wpa3_only: bool = False,
     ) -> ActiveConnection:
         if not ssid:
             raise BackendError("A network name is required")
-        profile = self.profile_name_for(ssid)
+        # Beside whatever is saved, never over it. Deleting the old profile
+        # first meant one mistyped password threw away the one that worked.
+        profile = self.profile_name_for(ssid) + PROVISIONAL_SUFFIX
         self._nmcli("con", "delete", profile, timeout=15, check=False)
 
         add = [
@@ -325,7 +389,9 @@ class NmcliBackend(PiBackend):
             "con-name", profile,
             "ifname", self.device,
             "ssid", ssid,
-            "connection.autoconnect", "yes",
+            # Not yet. If the power goes now, the next boot must not come back
+            # on a network nobody has been able to reach it on.
+            "connection.autoconnect", "no",
             # A residence network should win over the setup hotspot, which is
             # only ever brought up deliberately.
             "connection.autoconnect-priority", "10",
@@ -338,12 +404,11 @@ class NmcliBackend(PiBackend):
             # /proc. The key management is declared now and the secret is put
             # straight into the profile's own file below, which NetworkManager
             # creates as root-only.
-            add += ["wifi-sec.key-mgmt", "wpa-psk"]
+            add += ["wifi-sec.key-mgmt", "sae" if wpa3_only else "wpa-psk"]
         self._nmcli(*add, timeout=20)
-        if password:
-            self._store_passphrase(profile, password)
-
         try:
+            if password:
+                self._store_passphrase(profile, password)
             self._nmcli("con", "up", profile, timeout=timeout)
         except BackendError:
             self._nmcli("con", "delete", profile, timeout=15, check=False)
@@ -352,8 +417,82 @@ class NmcliBackend(PiBackend):
         connection = self._wait_for_address(profile, timeout=timeout)
         if connection is None:
             self._nmcli("con", "down", profile, timeout=15, check=False)
+            self._nmcli("con", "delete", profile, timeout=15, check=False)
             raise BackendError("no address was assigned")
         return connection
+
+    def adopt(self, ssid: str, replacing: str = "", keep: str = "") -> str:
+        main = self.profile_name_for(ssid)
+        provisional = main + PROVISIONAL_SUFFIX
+        saved = set(self.saved_profiles())
+        if provisional not in saved:
+            # Already done, by an attempt that was interrupted afterwards.
+            return main if main in saved else replacing or main
+        target = adopted_name(main, saved, replacing, keep)
+        # Reconnecting by itself comes first: from here on, whatever happens,
+        # a network that has been proved is one the enclosure returns to.
+        self._nmcli("con", "modify", provisional, "connection.autoconnect", "yes", timeout=15)
+        if target in saved:
+            self._nmcli("con", "delete", target, timeout=15, check=False)
+        self._nmcli("con", "modify", provisional, "connection.id", target, timeout=15)
+        return target
+
+    def discard(self, ssid: str) -> None:
+        self._nmcli(
+            "con", "delete", self.profile_name_for(ssid) + PROVISIONAL_SUFFIX,
+            timeout=15, check=False,
+        )
+
+    def ssid_of(self, profile: str) -> str:
+        return self._profile_ssid(profile)
+
+    def saved_credentials(self, profile: str) -> Optional[Dict[str, object]]:
+        security = "802-11-wireless-security."
+        try:
+            # One field to a line and nothing escaped, so a password is read
+            # exactly as it is. It comes back over a pipe: only what nmcli is
+            # *given* can be read by anyone else.
+            result = self._nmcli(
+                "-e", "no", "-m", "multiline", "-t", "-s",
+                "-f", ",".join([
+                    "802-11-wireless.ssid", "802-11-wireless.hidden", "802-11-wireless.mode",
+                    security + "key-mgmt", security + "psk",
+                ]),
+                "con", "show", profile, timeout=15,
+            )
+        except BackendError:
+            return None
+        values: Dict[str, str] = {}
+        for line in (result.stdout or "").splitlines():
+            name, _, value = line.partition(":")
+            values[name] = value
+        ssid = values.get("802-11-wireless.ssid", "")
+        management = values.get(security + "key-mgmt", "")
+        password = values.get(security + "psk", "")
+        if not ssid or values.get("802-11-wireless.mode") == "ap":
+            return None
+        if management not in ("", "wpa-psk", "sae") or bool(management) != bool(password):
+            return None
+        return {
+            "ssid": ssid, "password": password,
+            "hidden": values.get("802-11-wireless.hidden") == "yes",
+            "wpa3": management == "sae",
+        }
+
+    def flush(self) -> None:
+        # NetworkManager and netplan write their files without waiting for the
+        # card. Power lost in the next half minute left them empty, and an
+        # enclosure that had been online for months with no Wi-Fi at all.
+        os.sync()
+
+    def hotspot_clients(self) -> Optional[int]:
+        iw = find_tool("iw")
+        if iw is None:
+            return None
+        result = _run([iw, "dev", self.device, "station", "dump"], timeout=5, check=False)
+        if result.returncode != 0:
+            return None
+        return len(re.findall(r"^Station ", result.stdout or "", re.M))
 
     def _store_passphrase(self, profile: str, password: str) -> None:
         """Put the passphrase in the profile rather than on a command line.
@@ -397,14 +536,14 @@ class NmcliBackend(PiBackend):
     def _write_passphrase(path: Path, password: str) -> None:
         """Set ``psk`` in a keyfile, replacing any that is already there."""
 
-        text = path.read_text()
+        text = path.read_text(encoding="utf-8")
         lines = [line for line in text.splitlines() if not line.startswith("psk=")]
         if "[wifi-security]" in lines:
             at = lines.index("[wifi-security]") + 1
         else:
             lines.append("[wifi-security]")
             at = len(lines)
-        lines.insert(at, "psk={}".format(password))
+        lines.insert(at, "psk={}".format(keyfile_escape(password)))
         payload = ("\n".join(lines) + "\n").encode("utf-8")
 
         # Written beside the original so the replace is atomic, and never
@@ -547,6 +686,11 @@ class NmcliBackend(PiBackend):
 
     # --- The rest of the machine -----------------------------------------
 
+    def board_serial(self) -> str:
+        serial = _read_text("/proc/device-tree/serial-number").replace("\x00", "").strip()
+        # All zeros is what a board with no serial says.
+        return serial if serial.strip("0") else ""
+
     def system_facts(self) -> SystemFacts:
         model = _read_text("/proc/device-tree/model").replace("\x00", "").strip()
         os_name = ""
@@ -612,6 +756,25 @@ class NmcliBackend(PiBackend):
                 cameras.append(CameraInfo(index=int(match.group(1)), model=match.group(2)))
         return cameras
 
+    #: Reading the kernel log on every self-test is wasteful; a missing camera
+    #: does not change its story in half a minute.
+    CAMERA_EVIDENCE_SECONDS = 30.0
+
+    def camera_evidence(self, listed: int, required: int):
+        from . import camera_diagnosis
+
+        cached = getattr(self, "_camera_evidence", None)
+        if cached and cached[0] == (listed, required) and time.monotonic() - cached[1] < self.CAMERA_EVIDENCE_SECONDS:
+            return cached[2]
+
+        def run(command, timeout):
+            done = _run(command, timeout=timeout, check=False)
+            return done.returncode, done.stdout or "", done.stderr or ""
+
+        evidence = camera_diagnosis.gather(run, find_tool, listed=listed, required=required)
+        self._camera_evidence = ((listed, required), time.monotonic(), evidence)
+        return evidence
+
     def service_status(self, name: str) -> ServiceStatus:
         present = _run(
             ["systemctl", "list-unit-files", name], timeout=10, check=False
@@ -619,8 +782,13 @@ class NmcliBackend(PiBackend):
         state = _run(["systemctl", "is-active", name], timeout=10, check=False).stdout.strip()
         return ServiceStatus(name=name, present=present, active=state == "active", detail=state)
 
-    def restart_service(self, name: str) -> None:
-        command = ["systemctl", "restart", name]
+    def restart_service(self, name: str, wait: bool = True) -> None:
+        # --no-block when a service restarts itself: waiting means waiting for
+        # its own shutdown, which ends the systemctl it is waiting on too, and
+        # that looked like a failed restart -- the updater then undid every
+        # update on a real enclosure the moment it restarted into it.
+        command = ["systemctl", "restart", name] if wait else [
+            "systemctl", "restart", "--no-block", name]
         if self._sudo:
             command = ["sudo", "-n", *command]
         _run(command, timeout=60)
@@ -698,3 +866,85 @@ def _xml(value: str) -> str:
         .replace(">", "&gt;")
         .replace('"', "&quot;")
     )
+
+
+# --- Asking the system less often ------------------------------------------
+#
+# The service refreshes every few seconds, and a refresh asked NetworkManager
+# about the active connection around fifteen times, ran vcgencmd and
+# timedatectl five times each, and opened the camera stack with rpicam-hello
+# -- which can contend with PiTrac for the cameras it is measuring with.
+# Answers that cannot change without this service changing them, or that do
+# not change in seconds, are now kept briefly; anything that changes the
+# network forgets them at once.
+
+#: Network answers: long enough to cover one refresh, short enough that a
+#: change made by somebody else is seen within a poll.
+NETWORK_SECONDS = 3.0
+#: Throttling, voltage and clock sync.
+FACTS_SECONDS = 5.0
+#: Camera detection, by what was found last time.
+CAMERAS_MISSING_SECONDS = 20.0
+CAMERAS_FOUND_SECONDS = 60.0
+#: While PiTrac is measuring, asking would mean opening cameras it is using.
+CAMERAS_IN_USE_SECONDS = 300.0
+PITRAC_PROCESS = "pitrac_lm"
+
+
+def _remembered(name: str, seconds: float):
+    compute = getattr(NmcliBackend, name)
+
+    def remembered(self, *args, **kwargs):
+        if args or kwargs:
+            return compute(self, *args, **kwargs)
+        value = self._remember(name, seconds, lambda: compute(self))
+        return list(value) if isinstance(value, list) else value
+
+    remembered.__name__ = name
+    remembered.__doc__ = compute.__doc__
+    return remembered
+
+
+def _forgetting(name: str):
+    change = getattr(NmcliBackend, name)
+
+    def forgetting(self, *args, **kwargs):
+        self._forget()
+        try:
+            return change(self, *args, **kwargs)
+        finally:
+            self._forget()
+
+    forgetting.__name__ = name
+    forgetting.__doc__ = change.__doc__
+    return forgetting
+
+
+_cameras_uncached = NmcliBackend.cameras
+
+
+def _cameras(self):
+    now = time.monotonic()
+    with self._cache_lock:
+        hit = self._cache.get("cameras")
+    if hit is not None:
+        age, found = now - hit[0], hit[1]
+        fresh = CAMERAS_FOUND_SECONDS if len(found) >= 2 else CAMERAS_MISSING_SECONDS
+        if age < fresh:
+            return list(found)
+        if found and age < CAMERAS_IN_USE_SECONDS and self.process_running(PITRAC_PROCESS):
+            return list(found)
+    found = _cameras_uncached(self)
+    with self._cache_lock:
+        self._cache["cameras"] = (time.monotonic(), found)
+    return list(found)
+
+
+for _name in ("active_connection", "saved_profiles", "all_wifi_profiles", "known_ssids"):
+    setattr(NmcliBackend, _name, _remembered(_name, NETWORK_SECONDS))
+NmcliBackend.system_facts = _remembered("system_facts", FACTS_SECONDS)
+NmcliBackend.cameras = _cameras
+for _name in ("connect", "adopt", "discard", "activate_profile", "forget_profile",
+              "start_hotspot", "stop_hotspot", "set_wifi_country", "create_checkpoint",
+              "rollback_checkpoint", "destroy_checkpoint"):
+    setattr(NmcliBackend, _name, _forgetting(_name))

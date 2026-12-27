@@ -182,8 +182,8 @@ PAIR_NOT_ACCEPTING = _define(
     "PT-PAIR-001",
     "PiTrac is not letting new computers connect right now.",
     "No computer was given access.",
-    "On the PiTrac setup page, open Advanced and press Pair another computer, "
-    "then try again within five minutes.",
+    "Type the password from PiTrac's owner card, or press Pair another computer "
+    "in Advanced on a computer PiTrac already trusts and try again within five minutes.",
 )
 PAIR_EXCHANGE_LOST = _define(
     "PT-PAIR-002",
@@ -208,6 +208,13 @@ PAIR_REVOKED = _define(
     "This computer's access was removed from that PiTrac.",
     "Nothing was changed on the enclosure.",
     "Ask the owner to press Pair another computer on the PiTrac setup page.",
+)
+PAIR_OWNER_CARD_WRONG = _define(
+    "PT-PAIR-006",
+    "That is not the password on this PiTrac's owner card.",
+    "No computer was given access.",
+    "Check the owner card for this PiTrac, whose name is on it, and type its password again. "
+    "It is the same as the PiTrac setup Wi-Fi password.",
 )
 
 # Enclosure hardware and services ------------------------------------------
@@ -265,6 +272,25 @@ PI_CONFIG_CORRUPT = _define(
     "A settings file was damaged, most likely by a power cut.",
     "PiTrac restored the last good copy of that file.",
     "Check your simulator choice on the setup page. Everything else was recovered.",
+)
+PI_STROBE_UNSAFE = _define(
+    "PT-PI-014",
+    "The strobe has not been calibrated for this board, so PiTrac will not fire it.",
+    "Networking and pairing are working normally.",
+    "Open PiTrac's dashboard, run strobe calibration, then restart PiTrac.",
+)
+PI_PITRAC_UNSUPPORTED = _define(
+    "PT-PI-015",
+    "This version of PiTrac does not work with this version of Easy-Connect.",
+    "Nothing in PiTrac was changed.",
+    "Install the PiTrac revision named in the Easy-Connect README, or a newer Easy-Connect.",
+)
+PI_NO_RELAY_TARGET = _define(
+    "PT-PI-016",
+    "PiTrac is not sending its shots to Easy-Connect.",
+    "PiTrac can still measure shots and show them in its own dashboard.",
+    "In PiTrac's dashboard, turn on the simulator named Easy-Connect. "
+    "If it is not there, press Restart PiTrac and it will be added again.",
 )
 PI_NO_MODELS = _define(
     "PT-PI-011",
@@ -330,7 +356,13 @@ LINK_BUSY = _define(
     "PT-LINK-004",
     "Another computer is already connected to that PiTrac.",
     "Nothing was changed.",
-    "Close Easy-Connect on the other computer, or remove it from the trusted list on the maintenance screen.",
+    "Press Connect here to move PiTrac to this computer. The other one stays paired.",
+)
+LINK_TAKEN_OVER = _define(
+    "PT-LINK-009",
+    "PiTrac moved to another of its paired computers.",
+    "This computer is still paired. Nothing was changed.",
+    "Press Connect here to move it back to this computer.",
 )
 LINK_DEVICE_MISMATCH = _define(
     "PT-LINK-007",
@@ -377,6 +409,19 @@ SIM_BAD_RESPONSE = _define(
     "No shot was scored and nothing was changed.",
     "Check that the simulator version is one this release supports. The versions are in the guide.",
 )
+SIM_NOT_PLAYED = _define(
+    "PT-SIM-007",
+    "The simulator took the shot but did not play it.",
+    "PiTrac is healthy. The shot was not scored.",
+    "In the simulator, go to its range or step onto a tee so there is somewhere to hit from, "
+    "then send another test shot.",
+)
+SIM_FORMAT_MISMATCH = _define(
+    "PT-SIM-006",
+    "That shot came in a form this release does not send on.",
+    "The shot was still recorded, and appears in your history and on the range.",
+    "In PiTrac's dashboard, use only the simulator named Easy-Connect.",
+)
 
 # Configuration and storage -------------------------------------------------
 
@@ -385,6 +430,18 @@ CFG_WRITE_FAILED = _define(
     "A setting could not be saved.",
     "The previous setting is still in place and still valid.",
     "Check free space on the maintenance screen, then try again.",
+)
+CFG_PITRAC_NEEDED = _define(
+    "PT-CFG-009",
+    "PiTrac could not be reached, so its calibration and settings were not read or changed.",
+    "Nothing was lost or overwritten.",
+    "Press Restart PiTrac, wait until its dashboard opens, then try again.",
+)
+CFG_CALIBRATION_REFUSED = _define(
+    "PT-CFG-010",
+    "PiTrac would not accept some of the calibration in that backup.",
+    "The calibration that was there before has been put back.",
+    "The backup may be from a different PiTrac version. Calibrate again in PiTrac's dashboard.",
 )
 CFG_SCHEMA_NEWER = _define(
     "PT-CFG-002",

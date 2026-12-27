@@ -23,3 +23,10 @@ docs/licensing/
 .DS_Store
 ._*
 *.tgz
+
+# Virtual environments
+.venv/
+venv/
+
+# Local check environment, see packaging/check.sh
+.check/

@@ -13,7 +13,7 @@ from pitrac_easy_connect.common.states import State
 from pitrac_easy_connect.companion.service import CompanionService
 from pitrac_easy_connect.mock_simulators import RunningMock
 from pitrac_easy_connect.models import Simulator
-from pitrac_easy_connect.pi.pitrac import PitracInstallation
+from pitrac_fixture import make_pitrac
 from pitrac_easy_connect.pi.portal import PortalServer
 from pitrac_easy_connect.pi.service import PiService, ServicePaths
 from pitrac_easy_connect.pi.simulated import home_network_pi
@@ -26,10 +26,6 @@ class Rig:
         self.mock = RunningMock(simulator).start()
         pitrac_dir = tmp_path / "pitrac"
         pitrac_dir.mkdir(parents=True, exist_ok=True)
-        (pitrac_dir / "calibration_data.json").write_text(
-            '{"gs_config": {"cameras": {"kCamera1CalibrationMatrix": [[1]],'
-            ' "kCamera2CalibrationMatrix": [[1]]}}}'
-        )
         models = tmp_path / "pi-models"
         for name in ("yolo26-ball-detector", "spin-predictor"):
             (models / name).mkdir(parents=True)
@@ -39,9 +35,7 @@ class Rig:
         self.pi = PiService(
             home_network_pi(country="US"),
             paths=ServicePaths(tmp_path / "pi"),
-            pitrac=PitracInstallation(
-                pitrac_dir / "user_settings.json", pitrac_dir / "calibration_data.json"
-            ),
+            pitrac=make_pitrac(pitrac_dir, calibrated=True),
             relay_ports={Simulator.GSPRO: 0, Simulator.E6: 0},
             link_port=0,
             discovery_port=0,
@@ -468,15 +462,17 @@ def test_switching_simulators_clears_the_accepted_test_shot(rig):
     rig.companion.send_test_shot()
     assert rig.companion.status()["ready"] is True
 
-    rig.companion.select_simulator("e6")
+    rig.companion.select_simulator("local")
+    rig.companion.select_simulator("gspro")
     status = rig.companion.status()
     assert status["ready"] is False
     assert status["simulatorStatus"]["testShotAccepted"] is False
 
 
 def test_an_unsupported_simulator_is_refused(rig):
-    with pytest.raises(ValueError, match="Only GSPro and E6"):
-        rig.companion.select_simulator("trackman")
+    for name in ("trackman", "e6", ""):
+        with pytest.raises(ValueError, match="Choose Local Range, OpenGolfSim or GSPro"):
+            rig.companion.select_simulator(name)
 
 
 def test_the_enclosure_learns_the_simulator_state(rig):
@@ -841,3 +837,138 @@ def test_a_search_that_sends_and_hears_nothing_reports_no_problem(rig):
 
     result = rig.companion.search_payload(timeout=0.2)
     assert result["problem"] is None
+
+
+def test_another_simulators_messages_are_never_sent_to_gspro(rig):
+    """PiTrac sends one simulator's own messages and nothing here translates them."""
+
+    result = rig.companion._forward_shot(1, "e6", {"Type": "SendShot"})
+    assert result["accepted"] is False
+    assert result["code"] == "PT-SIM-006"
+    assert len(rig.companion.shots.recent()) == 1, "the swing itself is not lost"
+    assert rig.mock.received == []
+
+
+def test_a_connected_computer_leaves_the_enclosure_alone(rig):
+    """Each end answered the other's status with its own, so the enclosure ran
+    its self-test thousands of times a second while it was meant to be timing
+    a golf ball."""
+
+    rig.pair()
+    assert rig.wait_linked() is True
+    time.sleep(0.5)
+    runs = []
+    real = rig.pi.selftest.run
+    rig.pi.selftest.run = lambda: runs.append(1) or real()
+    time.sleep(3)
+    assert len(runs) <= 3, "the self-test ran {} times in three idle seconds".format(len(runs))
+
+
+def test_an_earlier_desktop_cannot_make_the_enclosure_spin(rig):
+    rig.pair()
+    assert rig.wait_linked() is True
+    time.sleep(0.5)
+    runs = []
+    real = rig.pi.selftest.run
+    rig.pi.selftest.run = lambda: runs.append(1) or real()
+    for _ in range(200):
+        rig.companion._report_simulator_state()
+    time.sleep(1)
+    assert len(runs) <= 3
+
+
+def test_the_enclosure_hears_again_after_the_link_comes_back(rig):
+    """Acting once must not mean acting once ever."""
+
+    rig.pair()
+    assert rig.wait_linked() is True
+    rig.companion.disconnect()
+    deadline = time.monotonic() + 5
+    while rig.pi._simulator_status is not None and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert rig.pi._simulator_status is None
+    rig.companion.connect(rig.pi.identity.device_id)
+    assert rig.wait_linked(timeout=10) is True
+    deadline = time.monotonic() + 5
+    while rig.pi._simulator_status is None and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert rig.pi._simulator_status is not None
+
+
+def test_the_enclosure_learns_that_the_simulator_closed(rig):
+    """Nothing announces it, and no shot has to be lost to find out."""
+
+    rig.pair()
+    assert rig.wait_linked() is True
+    rig.companion.send_test_shot()
+    deadline = time.monotonic() + 5
+    while not (rig.pi._simulator_status or {}).get("ready") and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert rig.pi._simulator_status["ready"] is True
+
+    rig.mock.stop()
+    rig.companion._session._drop("closed")
+    rig.pi.refresh()
+    deadline = time.monotonic() + 5
+    while rig.pi._simulator_status.get("connected") and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert rig.pi._simulator_status["connected"] is False
+
+
+# --- The computer never says ready when the enclosure does not -----------------
+
+
+def _lose_models(rig):
+    import shutil
+
+    shutil.rmtree(rig.pi.selftest.models_dir)
+
+
+def _crash_the_camera_check(rig):
+    def explode():
+        raise RuntimeError("the camera check crashed")
+
+    rig.pi.backend.cameras = explode
+
+
+@pytest.mark.parametrize("label, break_it, said", [
+    ("models", _lose_models, "Not installed"),
+    ("memory card", lambda rig: setattr(rig.pi.backend, "free_bytes", 10**8), "GB free"),
+    ("heat", lambda rig: setattr(rig.pi.backend, "temperature_c", 90.0), "90"),
+    ("power", lambda rig: setattr(rig.pi.backend, "throttled_flags", 1), "Not enough power"),
+    ("crash", _crash_the_camera_check, "camera check crashed"),
+    ("cameras", lambda rig: setattr(rig.pi.backend, "camera_count", 1), "1 of 2"),
+])
+def test_both_halves_agree_about_being_ready(rig, label, break_it, said):
+    """The computer kept its own list of what matters, and it was short."""
+
+    rig.companion.select_simulator("local")
+    rig.pi.command("joinNetwork", {"ssid": "Ferndale", "password": "GoodPassword1"})
+    rig.pair()
+    assert rig.wait_state(State.READY_TO_PLAY.value)
+
+    break_it(rig)
+    rig.pi.refresh()
+    assert rig.wait_state(State.RECOVERY_REQUIRED.value)
+    assert rig.pi.state is State.RECOVERY_REQUIRED
+    step = next(s for s in rig.companion.chain() if s["key"] == "pitrac")
+    assert said in step["detail"], step
+    assert rig.companion.status()["ready"] is False
+
+
+def test_what_to_do_about_it_is_passed_on(rig):
+    rig.companion.select_simulator("local")
+    rig.pi.command("joinNetwork", {"ssid": "Ferndale", "password": "GoodPassword1"})
+    rig.pair()
+    assert rig.wait_state(State.READY_TO_PLAY.value)
+    _lose_models(rig)
+    rig.pi.refresh()
+    assert rig.wait_state(State.RECOVERY_REQUIRED.value)
+    step = next(s for s in rig.companion.chain() if s["key"] == "pitrac")
+    assert "models" in step["next"].lower()
+
+
+def test_an_older_enclosure_that_does_not_say_what_is_critical_is_still_judged(rig):
+    measuring, detail, _next = rig.companion._enclosure_measuring(
+        True, {"selfTest": {"checks": [{"key": "cameras", "status": "fail", "detail": "none"}]}})
+    assert (measuring, detail) == (False, "none")

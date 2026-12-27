@@ -1,4 +1,4 @@
-"""One long-lived connection to GSPro or E6 on this computer.
+"""One long-lived connection to a golf simulator on this computer.
 
 The connection is held open rather than dialled per shot. E6 in particular is
 stateful — it expects a handshake and then a shot sequence on the same socket —
@@ -15,11 +15,36 @@ import json
 import socket
 import threading
 import time
-from typing import Any, Callable, Dict, Optional
+from dataclasses import dataclass
+from typing import Any, Callable, Dict, List, Optional
 
 from ..common.errors import SIM_BAD_RESPONSE, SIM_NOT_ARMED, SIM_NO_RESPONSE, SIM_REJECTED_SHOT
 from ..models import ShotData, Simulator
 from ..protocols import e6_ball_message, e6_club_message, gspro_message
+
+#: What became of a shot, from best to worst. Kept apart because they are
+#: different things to somebody wondering whether a stroke counted.
+PLAYED = "played"          # the simulator said where it went
+ACCEPTED = "accepted"      # the simulator said it took it
+UNKNOWN = "unknown"        # it was sent, and nothing was said
+REJECTED = "rejected"      # the simulator said no
+UNDELIVERED = "undelivered"  # there was nothing to send it to
+LOCAL = "local"            # there was never meant to be
+
+
+@dataclass(frozen=True)
+class Delivery:
+    outcome: str
+    message: str = ""
+
+    @property
+    def sent(self) -> bool:
+        return self.outcome in (PLAYED, ACCEPTED, UNKNOWN)
+
+
+#: How long to wait for a simulator to say something about a shot. A shot is in
+#: the air for seconds, so this is invisible; being told a lie about it is not.
+ANSWER_SECONDS = 1.0
 
 CONNECT_TIMEOUT = 3.0
 RESPONSE_TIMEOUT = 5.0
@@ -32,7 +57,19 @@ class SimulatorSession:
         host: str = "127.0.0.1",
         port: Optional[int] = None,
         on_message: Optional[Callable[[Dict[str, Any]], None]] = None,
+        on_late_answer: Optional[Callable[[str, Delivery], None]] = None,
+        on_lost: Optional[Callable[[], None]] = None,
     ):
+        #: Told when a shot is answered after it was given up on.
+        self.on_late_answer = on_late_answer
+        #: Told when the connection goes, however it went.
+        self.on_lost = on_lost
+        #: Which connection this is. What one connection showed is no evidence
+        #: about the next: the program may have been closed and reopened.
+        self.generation = 0
+        #: The shot still owed an answer. Answers carry no names, so at most one
+        #: may be owed at a time or nobody could say whose the next one is.
+        self._owed: Optional[str] = None
         self.simulator = simulator
         self.host = host
         self.port = port if port is not None else simulator.default_port
@@ -42,10 +79,17 @@ class SimulatorSession:
         #: out a timeout to prove the connection is still there.
         self.messages_seen = 0
         self._lock = threading.RLock()
+        #: One connection attempt at a time, held across the network wait so
+        #: that _lock -- which every status read takes -- never is.
+        self._connecting = threading.Lock()
+        #: Bumped by close(), so a connect that was under way when the session
+        #: was closed does not bring it back to life.
+        self._closes = 0
         self._sock: Optional[socket.socket] = None
         self._reader: Optional[threading.Thread] = None
         self._stop = threading.Event()
         self._waiters: list = []
+        self._listener: Optional[Callable[[Dict[str, Any]], None]] = None
         self.last_error = ""
         self.messages_sent = 0
         self.messages_received = 0
@@ -59,20 +103,43 @@ class SimulatorSession:
             return self._sock is not None
 
     def connect(self) -> None:
-        with self._lock:
-            if self._sock is not None:
-                return
+        # The connect itself happens outside _lock. Holding it across a refused
+        # connection -- about two seconds on Windows -- stalled every status
+        # read, and with it the window, for as long.
+        with self._connecting:
+            with self._lock:
+                if self._sock is not None:
+                    return
+                closes = self._closes
             try:
                 sock = socket.create_connection((self.host, self.port), timeout=CONNECT_TIMEOUT)
             except OSError as exc:
-                self.last_error = _friendly(self.simulator, exc)
+                with self._lock:
+                    self.last_error = _friendly(self.simulator, exc)
                 raise
             sock.settimeout(0.5)
-            self._sock = sock
-            self.last_error = ""
-            self._stop.clear()
-            self._reader = threading.Thread(target=self._read_loop, args=(sock,), daemon=True)
-            self._reader.start()
+            self._prepare(sock)
+            with self._lock:
+                if self._closes != closes or self._sock is not None:
+                    try:
+                        sock.close()
+                    except OSError:
+                        pass
+                    if self._sock is not None:
+                        return
+                    raise ConnectionAbortedError("the session was closed while connecting")
+                self._connect_locked(sock)
+
+    def _connect_locked(self, sock: socket.socket) -> None:
+        """Adopt a fresh connection. Called with _lock held."""
+
+        self._sock = sock
+        self.generation += 1
+        self._owed = None
+        self.last_error = ""
+        self._stop.clear()
+        self._reader = threading.Thread(target=self._read_loop, args=(sock,), daemon=True)
+        self._reader.start()
 
     def ensure_connected(self) -> bool:
         try:
@@ -81,10 +148,18 @@ class SimulatorSession:
         except OSError:
             return False
 
+    def reconnect(self) -> None:
+        """Start again on a connection where nothing is owed."""
+
+        self.close()
+        self.connect()
+
     def close(self) -> None:
         self._stop.set()
         with self._lock:
+            self._closes += 1
             sock, self._sock = self._sock, None
+            self._owed = None
         if sock is not None:
             try:
                 sock.shutdown(socket.SHUT_RDWR)
@@ -98,16 +173,31 @@ class SimulatorSession:
         if reader is not None and reader is not threading.current_thread():
             reader.join(timeout=2)
         self._reader = None
+        if sock is not None:
+            self._say_lost()
 
-    def _drop(self, reason: str) -> None:
+    def _say_lost(self) -> None:
+        if self.on_lost is not None:
+            try:
+                self.on_lost()
+            except Exception:
+                pass
+
+    def _drop(self, reason: str, sock: Optional[socket.socket] = None) -> None:
         with self._lock:
+            if self._sock is None or (sock is not None and sock is not self._sock):
+                # Already gone, or somebody else's: an old connection noticing
+                # it has closed must not take down the new one.
+                return
             self._sock = None
+            self._owed = None
             self.last_error = reason
             waiters = list(self._waiters)
             self._waiters.clear()
         for event, slot in waiters:
             slot.append(None)
             event.set()
+        self._say_lost()
 
     # --- Reading ----------------------------------------------------------
 
@@ -120,15 +210,15 @@ class SimulatorSession:
             except socket.timeout:
                 continue
             except OSError:
-                self._drop("the simulator closed the connection")
+                self._drop("the simulator closed the connection", sock)
                 return
             if not chunk:
-                self._drop("the simulator closed the connection")
+                self._drop("the simulator closed the connection", sock)
                 return
             try:
                 buffer += chunk.decode("utf-8")
             except UnicodeDecodeError:
-                self._drop("the simulator sent text we could not read")
+                self._drop("the simulator sent text we could not read", sock)
                 return
 
             while True:
@@ -151,9 +241,19 @@ class SimulatorSession:
             self.last_message_at = time.time()
             waiters = list(self._waiters)
             self._waiters.clear()
+            listen, owed = None, None
+            if self._owed is not None and self._answers(message):
+                listen, owed, self._owed = self._listener, self._owed, None
         for event, slot in waiters:
             slot.append(message)
             event.set()
+        if listen is not None:
+            listen(message)
+        elif owed is not None and self.on_late_answer is not None:
+            try:
+                self.on_late_answer(owed, self._judge(message))
+            except Exception:
+                pass
         self.messages_seen += 1
         if self.on_message is not None:
             try:
@@ -163,16 +263,95 @@ class SimulatorSession:
 
     # --- Writing ----------------------------------------------------------
 
+    def _prepare(self, sock: socket.socket) -> None:
+        """Anything this simulator needs of the connection itself."""
+
+    def _encode(self, message: Dict[str, Any]) -> bytes:
+        return json.dumps(message, separators=(",", ":")).encode("utf-8")
+
+    def set_ready(self, ready: bool) -> None:
+        """Whether there is a ball to hit, for a simulator that asks separately."""
+
+    def deliver(self, payload: Dict[str, Any], shot_id: str = "") -> Delivery:
+        """Hand over one swing, and report what was actually said about it.
+
+        GSPro answers a shot with 200 or a 5xx. It also speaks up unasked, with
+        2xx codes about the player, and those are not answers to anything.
+        """
+
+        self._owe_nothing()
+        reply = self._answer_to(payload, shot_id)
+        if reply is None:
+            return Delivery(UNKNOWN, "sent to {}, which has not answered".format(self.simulator.label))
+        return self._judge(reply)
+
+    def _answers(self, reply: Dict[str, Any]) -> bool:
+        """Whether this is an answer to a shot, rather than something else said."""
+
+        code = reply.get("Code")
+        return code == 200 or (isinstance(code, int) and code >= 500)
+
+    def _judge(self, reply: Dict[str, Any]) -> Delivery:
+        if reply.get("Code") == 200:
+            return Delivery(ACCEPTED, "{} took it".format(self.simulator.label))
+        return Delivery(REJECTED, str(reply.get("Message") or "{} refused it".format(
+            self.simulator.label)))
+
+    def _owe_nothing(self) -> None:
+        """Make sure the next answer can only be about what is sent next.
+
+        A shot that was never answered leaves a question open. If its answer
+        came in the meantime it has been credited to it. If not, it might arrive
+        any moment and be taken for the next shot's, so that connection is
+        finished with. Only when there is a next shot: one that is merely slow
+        is not cut off for being slow.
+        """
+
+        if self._owed is not None:
+            self.reconnect()
+
+    def _answer_to(self, message: Dict[str, Any], shot_id: str) -> Optional[Dict[str, Any]]:
+        """Send, and wait briefly for something that answers it.
+
+        Raises ``OSError`` if the connection goes while waiting: a write to a
+        program that has died succeeds, and its silence is not "no answer".
+        """
+
+        answered = threading.Event()
+        found: List[Dict[str, Any]] = []
+
+        def listen(reply: Dict[str, Any]) -> None:
+            found.append(reply)
+            answered.set()
+
+        with self._lock:
+            self._listener = listen
+            self._owed = shot_id
+            generation = self.generation
+        try:
+            self.send(message)
+            deadline = time.monotonic() + ANSWER_SECONDS
+            while not answered.wait(0.05):
+                if not self.connected or self.generation != generation:
+                    raise OSError("the simulator closed the connection")
+                if time.monotonic() >= deadline:
+                    break
+        finally:
+            with self._lock:
+                self._listener = None
+        # Read once nothing can be added: an answer is either this or late.
+        return found[0] if found else None
+
     def send(self, message: Dict[str, Any]) -> None:
         with self._lock:
             sock = self._sock
         if sock is None:
             raise OSError("not connected to the simulator")
-        payload = json.dumps(message, separators=(",", ":")).encode("utf-8")
+        payload = self._encode(message)
         try:
             sock.sendall(payload)
         except OSError:
-            self._drop("the connection to the simulator was lost")
+            self._drop("the connection to the simulator was lost", sock)
             raise
         with self._lock:
             self.messages_sent += 1
@@ -208,16 +387,11 @@ class SimulatorSession:
         """
 
         if self.simulator is Simulator.GSPRO:
-            response = self.send_and_wait(gspro_message(shot))
-            if response is None:
-                return {"accepted": False, "code": SIM_NO_RESPONSE.code, "response": None}
-            if response.get("Code") == 200:
-                return {"accepted": True, "code": "", "response": response}
-            if response.get("Code") in (201, 202):
-                # GSPro answers player-change and similar notices with 2xx codes
-                # that are not shot acknowledgements.
-                return {"accepted": False, "code": SIM_NOT_ARMED.code, "response": response}
-            return {"accepted": False, "code": SIM_REJECTED_SHOT.code, "response": response}
+            delivery = self.deliver(gspro_message(shot))
+            if delivery.outcome == ACCEPTED:
+                return {"accepted": True, "code": "", "response": {"Code": 200}}
+            code = SIM_REJECTED_SHOT if delivery.outcome == REJECTED else SIM_NO_RESPONSE
+            return {"accepted": False, "code": code.code, "response": None}
 
         handshake = self.send_and_wait({"Type": "Handshake"})
         if handshake is None:

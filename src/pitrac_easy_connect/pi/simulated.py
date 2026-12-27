@@ -11,9 +11,10 @@ This backend is also what lets the whole Pi service run on a Mac during
 development.
 """
 
+import copy
 import threading
-from dataclasses import dataclass, field
-from typing import Dict, List, Optional
+from dataclasses import dataclass, field, replace
+from typing import Any, Dict, List, Optional
 
 from .backend import (
     SECURITY_ENTERPRISE,
@@ -27,7 +28,8 @@ from .backend import (
     SystemFacts,
     WifiNetwork,
 )
-from .nmcli_backend import HOTSPOT_PROFILE, PROFILE_PREFIX
+from .nmcli_backend import HOTSPOT_PROFILE, PROFILE_PREFIX, PROVISIONAL_SUFFIX, adopted_name
+from .pitrac_api import PitracRefused, PitracUnreachable
 
 
 @dataclass
@@ -51,6 +53,8 @@ class FakeAccessPoint:
 
 @dataclass
 class SimulatedPi(PiBackend):
+    simulated = True
+
     access_points: List[FakeAccessPoint] = field(default_factory=list)
     country: str = ""
     model: str = "Raspberry Pi 5 Model B Rev 1.1"
@@ -65,7 +69,9 @@ class SimulatedPi(PiBackend):
     services: Dict[str, bool] = field(default_factory=lambda: {"pitrac-web.service": True})
     running_processes: List[str] = field(default_factory=lambda: ["pitrac_lm"])
     host_name: str = "pitrac"
+    serial: str = "10000000abcdef01"
     supports_checkpoints: bool = True
+    scans_while_hotspot: bool = False
     #: Set by a test to make the next network operation raise, standing in for
     #: the power being removed part way through.
     fail_next_operation: Optional[str] = None
@@ -73,6 +79,12 @@ class SimulatedPi(PiBackend):
     def __post_init__(self) -> None:
         self._lock = threading.RLock()
         self._profiles: Dict[str, FakeAccessPoint] = {}
+        #: The password each profile was saved with, which is not necessarily
+        #: the one the router in range wants today.
+        self._secrets: Dict[str, Optional[str]] = {}
+        #: Devices on the setup hotspot, for the code that avoids taking it
+        #: away from somebody.
+        self.stations: Optional[int] = 0
         #: Networks the Pi already knew before Easy Connect existed — what
         #: netplan set up on a real machine. Easy Connect must never change
         #: these, but it does list them.
@@ -118,6 +130,10 @@ class SimulatedPi(PiBackend):
     def scan(self, rescan: bool = True) -> List[WifiNetwork]:
         self._trip("scan")
         with self._lock:
+            if self._hotspot is not None and not self.scans_while_hotspot:
+                # The one radio is busy being an access point. This is what a
+                # real Pi answers, and it is when somebody most wants a list.
+                return []
             active_ssid = self._active.ssid if self._active else ""
             return sorted(
                 (
@@ -164,11 +180,12 @@ class SimulatedPi(PiBackend):
 
         return NmcliBackend.profile_name_for(self, ssid)
 
-    def connect(
-        self, ssid: str, password: Optional[str], hidden: bool = False, timeout: float = 45.0
-    ) -> ActiveConnection:
-        self._trip("connect")
+    def _associate(self, profile: str, ssid: str, password: Optional[str]) -> ActiveConnection:
         access_point = self._find(ssid)
+        # Trying at all takes the radio off whatever it was doing.
+        with self._lock:
+            self._hotspot = None
+            self._active = None
         if access_point is None:
             raise BackendError("network not found")
         if access_point.security == SECURITY_ENTERPRISE:
@@ -177,11 +194,7 @@ class SimulatedPi(PiBackend):
             raise BackendError("Secrets were required, but not provided")
         if access_point.withhold_address:
             raise BackendError("no address was assigned")
-
         with self._lock:
-            self._hotspot = None
-            profile = self.profile_name_for(ssid)
-            self._profiles[profile] = access_point
             self._active = ActiveConnection(
                 profile=profile,
                 ssid=ssid,
@@ -191,10 +204,102 @@ class SimulatedPi(PiBackend):
             )
             return self._active
 
+    def connect(
+        self,
+        ssid: str,
+        password: Optional[str],
+        hidden: bool = False,
+        timeout: float = 45.0,
+        wpa3_only: bool = False,
+    ) -> ActiveConnection:
+        self._trip("connect")
+        profile = self.profile_name_for(ssid) + PROVISIONAL_SUFFIX
+        connection = self._associate(profile, ssid, password)
+        with self._lock:
+            self._profiles[profile] = self._find(ssid)
+            self._secrets[profile] = password
+        return connection
+
+    def adopt(self, ssid: str, replacing: str = "", keep: str = "") -> str:
+        self._trip("adopt")
+        with self._lock:
+            main = self.profile_name_for(ssid)
+            provisional = main + PROVISIONAL_SUFFIX
+            if provisional not in self._profiles:
+                return main if main in self._profiles else replacing or main
+            target = adopted_name(main, set(self._profiles), replacing, keep)
+            self._profiles[target] = self._profiles.pop(provisional)
+            self._secrets[target] = self._secrets.pop(provisional)
+            if self._active and self._active.profile == provisional:
+                self._active = replace(self._active, profile=target)
+            return target
+
+    def discard(self, ssid: str) -> None:
+        with self._lock:
+            profile = self.profile_name_for(ssid) + PROVISIONAL_SUFFIX
+            self._profiles.pop(profile, None)
+            self._secrets.pop(profile, None)
+            if self._active and self._active.profile == profile:
+                self._active = None
+
+    def ssid_of(self, profile: str) -> str:
+        with self._lock:
+            found = self._profiles.get(profile)
+        if found is not None:
+            return found.ssid
+        prefix = "netplan-wlan0-"
+        return profile[len(prefix):] if profile.startswith(prefix) else ""
+
+    def saved_credentials(self, profile: str) -> Optional[Dict[str, object]]:
+        ssid = self.ssid_of(profile)
+        access_point = self._find(ssid)
+        with self._lock:
+            ours = self._profiles.get(profile)
+            secret = self._secrets.get(profile)
+        if ours is None:
+            if not ssid or access_point is None:
+                return None
+            ours, secret = access_point, access_point.password
+        return {"ssid": ssid, "password": secret or "", "hidden": ours.hidden, "wpa3": False}
+
+    def lose_saved_networks(self) -> None:
+        """What a power cut does to files that had not reached the card."""
+
+        with self._lock:
+            self._profiles.clear()
+            self._secrets.clear()
+            self._preexisting_ssids.clear()
+
+    def hotspot_clients(self) -> Optional[int]:
+        return self.stations
+
+    def save_network(self, ssid: str, password: str) -> str:
+        """Join a network and settle on it, for tests that begin there."""
+
+        self.connect(ssid, password)
+        return self.adopt(ssid)
+
+    def power_cycle(self, rejoins: bool = True) -> None:
+        """Lose power and come back, with or without the radio associating."""
+
+        with self._lock:
+            self._hotspot = None
+            self._active = None
+            self._checkpoints.clear()
+            profiles = [p for p in self._profiles if not p.endswith(PROVISIONAL_SUFFIX)]
+        if rejoins:
+            for profile in profiles:
+                try:
+                    self.activate_profile(profile)
+                    return
+                except BackendError:
+                    continue
+
     def activate_profile(self, profile: str, timeout: float = 45.0) -> ActiveConnection:
         self._trip("activate")
         with self._lock:
             access_point = self._profiles.get(profile)
+            secret = self._secrets.get(profile)
         if access_point is None and profile.startswith("netplan-wlan0-"):
             # A profile the Pi came with. Easy-Connect may join it but never
             # change it, which is the whole point of keeping the two lists apart.
@@ -202,16 +307,17 @@ class SimulatedPi(PiBackend):
             if ssid in self._preexisting_ssids:
                 found = self._find(ssid)
                 if found is not None:
-                    return self.connect(ssid, found.password)
+                    return self._associate(profile, ssid, found.password)
         if access_point is None:
             raise BackendError("no such profile")
-        return self.connect(access_point.ssid, access_point.password)
+        return self._associate(profile, access_point.ssid, secret)
 
     def forget_profile(self, profile: str) -> None:
         if not profile.startswith(PROFILE_PREFIX):
             raise BackendError("Easy-Connect only removes profiles it created")
         with self._lock:
             self._profiles.pop(profile, None)
+            self._secrets.pop(profile, None)
             if self._active and self._active.profile == profile:
                 self._active = None
 
@@ -281,6 +387,9 @@ class SimulatedPi(PiBackend):
 
     # --- The rest of the machine -----------------------------------------
 
+    def board_serial(self) -> str:
+        return self.serial
+
     def system_facts(self) -> SystemFacts:
         return SystemFacts(
             model=self.model,
@@ -298,6 +407,17 @@ class SimulatedPi(PiBackend):
     def cameras(self) -> List[CameraInfo]:
         return [CameraInfo(index=i, model="imx296") for i in range(self.camera_count)]
 
+    def camera_evidence(self, listed: int, required: int):
+        """A Pi whose missing cameras never answered at power-on, as unplugged ones do."""
+
+        from .camera_diagnosis import CameraEvidence
+
+        present = ["imx296"] * min(self.camera_count, required)
+        return CameraEvidence(
+            required=required, listed=listed, config_found=True, auto_detect=True,
+            expected_sensors=list(present), bound_sensors=list(present),
+        )
+
     def service_status(self, name: str) -> ServiceStatus:
         active = self.services.get(name)
         return ServiceStatus(
@@ -307,7 +427,7 @@ class SimulatedPi(PiBackend):
             detail="active" if active else "inactive",
         )
 
-    def restart_service(self, name: str) -> None:
+    def restart_service(self, name: str, wait: bool = True) -> None:
         self.restarted_services.append(name)
         self.services[name] = True
 
@@ -335,9 +455,121 @@ def home_network_pi(**kwargs) -> SimulatedPi:
 
     backend = SimulatedPi(**kwargs)
     backend.add_network("Ferndale", password="GoodPassword1", signal=82, frequency_mhz=5180)
-    backend.add_network("Ferndale-Guest", password="guest", signal=74, isolates_clients=True)
-    backend.add_network("Neighbour-2G", password="unknown", signal=41)
+    backend.add_network("Ferndale-Guest", password="guest-password", signal=74, isolates_clients=True)
+    backend.add_network("Neighbour-2G", password="unknown-password", signal=41)
     backend.add_network("CoffeeShop", security=SECURITY_OPEN, signal=30, captive_portal=True)
     backend.add_network("Campus", security=SECURITY_ENTERPRISE, signal=55)
     backend.add_network("HiddenLab", password="secretlab", signal=60, hidden=True)
     return backend
+
+
+class SimulatedPitracApi:
+    """PiTrac's web server, held in memory.
+
+    Answers in the shapes ``tests/test_pitrac_contract.py`` checks against the
+    real one, so a change upstream shows up there rather than on the enclosure.
+    """
+
+    def __init__(self, calibrated: bool = False):
+        self.reachable = True
+        #: Anything raised here stands in for a PiTrac that answers differently.
+        self.error: Optional[Exception] = None
+        self.user_settings: Dict[str, Any] = {}
+        self.calibration: Dict[str, Any] = {}
+        self.strobe: Dict[str, Any] = {"required": False, "safe": True, "reason": ""}
+        #: Keys this stand-in will not accept in an import, as PiTrac refuses
+        #: values it considers invalid.
+        self.rejects: Dict[str, str] = {}
+        self._sims: List[Dict[str, Any]] = []
+        self._next = 1
+        if calibrated:
+            self.calibrate()
+
+    def calibrate(self) -> None:
+        self.calibration = {"gs_config": {"cameras": {
+            "kCamera{}{}".format(number, key): [[1.0]]
+            for number in (1, 2)
+            for key in ("CalibrationMatrix", "FocalLength", "Angles")
+        }}}
+
+    def _answering(self) -> None:
+        if not self.reachable:
+            raise PitracUnreachable("simulated: not answering")
+        if self.error is not None:
+            raise self.error
+
+    def add_sim(self, sim_type: str, host: str, port: int, name: str = "", on: bool = True):
+        sim = {
+            "id": "sim-{}".format(self._next),
+            "type": sim_type,
+            "name": name or sim_type,
+            "on": on,
+            "settings": {"host": host, "port": port},
+        }
+        self._next += 1
+        self._sims.append(sim)
+        return sim
+
+    def remove_sims(self) -> None:
+        self._sims = []
+
+    @staticmethod
+    def _described(sim: Dict[str, Any]) -> Dict[str, Any]:
+        target = "{}:{}".format(sim["settings"]["host"], sim["settings"]["port"])
+        return dict(
+            copy.deepcopy(sim),
+            status=sim.get("status") or ("connected" if sim["on"] else "off"),
+            detail="",
+            target=target,
+        )
+
+    def sims(self) -> List[Dict[str, Any]]:
+        self._answering()
+        return [self._described(sim) for sim in self._sims]
+
+    def create_sim(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        self._answering()
+        sim = self.add_sim(
+            body["type"], body["settings"]["host"], body["settings"]["port"],
+            body.get("name", ""), body.get("on", True),
+        )
+        return self._described(sim)
+
+    def update_sim(self, sim_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+        self._answering()
+        for sim in self._sims:
+            if sim["id"] == sim_id:
+                sim["settings"].update(body.get("settings", {}))
+                sim["on"] = body.get("on", sim["on"])
+                return self._described(sim)
+        raise PitracRefused("Unknown simulator")
+
+    def setup_status(self) -> Dict[str, Any]:
+        self._answering()
+        saved = (self.calibration.get("gs_config") or {}).get("cameras") or {}
+        return {
+            "strobe": dict(self.strobe),
+            "cameras": {
+                "camera{}".format(number): {
+                    "lens_calibrated": "kCamera{}CalibrationMatrix".format(number) in saved,
+                    "position_calibrated": "kCamera{}FocalLength".format(number) in saved
+                    and "kCamera{}Angles".format(number) in saved,
+                }
+                for number in (1, 2)
+            },
+        }
+
+    def export_config(self) -> Dict[str, Any]:
+        self._answering()
+        return {
+            "user_settings": copy.deepcopy(self.user_settings),
+            "calibration_data": copy.deepcopy(self.calibration),
+        }
+
+    def import_config(self, document: Dict[str, Any]) -> Dict[str, str]:
+        self._answering()
+        if isinstance(document.get("user_settings"), dict):
+            self.user_settings = copy.deepcopy(document["user_settings"])
+        if isinstance(document.get("calibration_data"), dict):
+            self.calibration = copy.deepcopy(document["calibration_data"])
+        return dict(self.rejects)

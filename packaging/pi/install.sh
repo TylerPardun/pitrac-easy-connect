@@ -17,6 +17,11 @@
 set -euo pipefail
 
 APP_ROOT=/usr/lib/pitrac-easy-connect-releases
+# The live symlink, inside APP_ROOT because that is the only part of /usr the
+# service may write: an update swaps it by creating its replacement beside it.
+CURRENT=$APP_ROOT/current
+# A fixed pointer to CURRENT, kept so older paths still resolve. It used to be
+# the live symlink itself, and beside it is /usr/lib, so no update could swap it.
 APP_DIR=/usr/lib/pitrac-easy-connect
 # The update guard lives outside both of those on purpose: it is what puts the
 # previous release back when a new one will not run, and restarting the
@@ -67,13 +72,15 @@ if [ "$UNINSTALL" = yes ]; then
     systemctl daemon-reload
     say "Removed, including the journal size limits this installer had set."
     say "Settings were kept in $STATE_DIR."
-    say "PiTrac's simulator address still points at the relay; set it in PiTrac's"
-    say "dashboard if you want to send shots somewhere else."
+    say "PiTrac still lists a simulator named Easy-Connect. Delete it in PiTrac's"
+    say "dashboard if you are not going to install this again."
     exit 0
 fi
 
 step "Checking this Raspberry Pi"
-MODEL="$(tr -d '\0' < /proc/device-tree/model 2>/dev/null || echo unknown)"
+# The redirect applies to the command, not to the < that opens the file, so
+# the shell's own "No such file" went to the screen; read it inside a group.
+MODEL="$( { tr -d '\0' < /proc/device-tree/model; } 2>/dev/null || echo unknown)"
 say "Model: $MODEL"
 case "$MODEL" in
     *"Raspberry Pi 5"*) ;;
@@ -100,17 +107,25 @@ else
 fi
 say "UDP discovery remains available independently of Avahi."
 
-if ! nmcli -t -f DEVICE,TYPE device status | grep -q ':wifi$'; then
+if ! nmcli -t -f DEVICE,TYPE device status | grep ':wifi$' >/dev/null; then
     die "No Wi-Fi device was found."
 fi
 
 # The enclosure's setup signal needs the radio to support access-point mode.
-if command -v iw >/dev/null && ! iw list 2>/dev/null | grep -qE '^\s+\* AP$'; then
+# grep reads everything rather than -q: -q stops at the first match, iw is cut
+# off mid-output (SIGPIPE, 141), pipefail counts that as failure, and the
+# warning fired exactly when the radio did support it.
+if command -v iw >/dev/null && ! iw list 2>/dev/null | grep -E '^\s+\* AP$' >/dev/null; then
     say "WARNING: this Wi-Fi adapter may not support the setup hotspot."
 fi
 
 step "Finding the PiTrac installation"
-PITRAC_USER="${SUDO_USER:-pitracuser}"
+# Whoever PiTrac's own service runs as, when it is installed. The account this
+# was run from is only a guess, and a wrong one finds the wrong home directory.
+PITRAC_USER="$(systemctl show -p User --value pitrac-web.service 2>/dev/null || true)"
+if [ -z "$PITRAC_USER" ] || [ "$PITRAC_USER" = root ]; then
+    PITRAC_USER="${SUDO_USER:-pitracuser}"
+fi
 PITRAC_HOME="$(getent passwd "$PITRAC_USER" | cut -d: -f6)"
 [ -n "$PITRAC_HOME" ] || die "Could not find the home directory for $PITRAC_USER."
 PITRAC_CONFIG_DIR="$PITRAC_HOME/.pitrac/config"
@@ -122,7 +137,19 @@ if [ ! -x /usr/lib/pitrac/pitrac_lm ]; then
     say "         if you want shots forwarded to your simulator."
 fi
 
-install -d -o "$PITRAC_USER" -g "$PITRAC_USER" "$PITRAC_CONFIG_DIR"
+# Ask PiTrac itself, because that is how shots will be connected. Not fatal:
+# PiTrac may still be starting, and Easy-Connect keeps checking.
+PITRAC_URL="http://127.0.0.1:8080"
+if curl -fs -m 5 "$PITRAC_URL/api/sims" >/dev/null 2>&1 \
+    && curl -fs -m 5 "$PITRAC_URL/api/setup/status" >/dev/null 2>&1; then
+    say "PiTrac is running and can be connected"
+elif curl -s -m 5 -o /dev/null "$PITRAC_URL/health" 2>/dev/null; then
+    say "WARNING: PiTrac is running, but is too old (or too new) for this release."
+    say "         Install the PiTrac revision named in README.md, then run this again."
+else
+    say "WARNING: PiTrac's dashboard is not answering yet. Easy-Connect will"
+    say "         connect to it when it does."
+fi
 
 step "Installing the application"
 [ -d "$HERE/../../src/pitrac_easy_connect" ] || die "Run this from the repository's packaging/pi directory."
@@ -168,7 +195,10 @@ install -d -m 0755 "$RELEASES"
 mv "$STAGING" "$THIS_RELEASE"
 
 PREVIOUS_TARGET=""
-if [ -L "$APP_DIR" ]; then
+if [ -L "$CURRENT" ]; then
+    PREVIOUS_TARGET="$(readlink -f "$CURRENT")"
+elif [ -L "$APP_DIR" ]; then
+    # The layout before CURRENT existed: the live link was APP_DIR itself.
     PREVIOUS_TARGET="$(readlink -f "$APP_DIR")"
 elif [ -d "$APP_DIR" ]; then
     # Migrating from the old layout, which had a real directory here. Copy it
@@ -181,13 +211,18 @@ elif [ -d "$APP_DIR" ]; then
     MIGRATING_FROM_DIRECTORY=yes
 fi
 
-ln -sfn "$THIS_RELEASE" "${APP_DIR}.new"
-# One atomic replacement, whether $APP_DIR is currently a symlink or the old
-# real directory. There is no moment where nothing is there.
+# The live link first, then the fixed pointer to it. Each is one atomic
+# replacement, and the running service still resolves to the old release until
+# it restarts below, so there is no moment where nothing is there.
+ln -sfn "$THIS_RELEASE" "${CURRENT}.new"
+mv -Tf "${CURRENT}.new" "$CURRENT"
 if [ "${MIGRATING_FROM_DIRECTORY:-no}" = yes ]; then
     rm -rf "$APP_DIR"
 fi
-mv -Tf "${APP_DIR}.new" "$APP_DIR"
+if [ "$(readlink "$APP_DIR" 2>/dev/null)" != "$CURRENT" ]; then
+    ln -sfn "$CURRENT" "${APP_DIR}.new"
+    mv -Tf "${APP_DIR}.new" "$APP_DIR"
+fi
 say "Installed to $THIS_RELEASE"
 
 # Settings, pairings, and the device identity live here and survive upgrades.
@@ -240,45 +275,56 @@ systemctl restart "$SERVICE"
 say "Enabled and started $SERVICE"
 
 step "Waiting for it to come up"
-for _ in $(seq 1 30); do
-    if systemctl is-active --quiet "$SERVICE"; then break; fi
-    sleep 1
-done
-# Sustained health, not the first moment systemd says "active". A service that
-# starts and dies two seconds later used to pass this and take the only
-# working copy with it.
-HEALTHY=yes
-for _ in 1 2 3 4 5 6; do
-    sleep 1
-    systemctl is-active --quiet "$SERVICE" || { HEALTHY=no; break; }
-done
-
 # Running is not the same as working. Ask it what version it is, which proves
 # the service is answering and that the release that answered is this one.
-if [ "$HEALTHY" = yes ]; then
-    REPORTED="$(curl -s -m 5 -H 'X-PiTrac-Portal: 1' \
-        http://127.0.0.1/api/status 2>/dev/null \
-        | python3 -c 'import json,sys; print(json.load(sys.stdin).get("version",""))' 2>/dev/null || true)"
-    if [ -z "$REPORTED" ]; then
-        say "The service is running but did not answer on port 80"
-        HEALTHY=no
-    elif [ "$REPORTED" != "$VERSION" ] && [ "$VERSION" != unknown ]; then
-        say "The service answered as $REPORTED, expected $VERSION"
-        HEALTHY=no
-    else
+#
+# Given time, because a Pi that is busy or on a slow card takes a while to start
+# Python, and concluding too early puts a working release back.
+answer() {
+    curl -s -m 5 -H 'X-PiTrac-Portal: 1' http://127.0.0.1/api/status 2>/dev/null \
+        | python3 -c 'import json,sys; print(json.load(sys.stdin).get("version",""))' 2>/dev/null || true
+}
+HEALTHY=no
+REPORTED=""
+for _ in $(seq 1 45); do
+    REPORTED="$(answer)"
+    [ -n "$REPORTED" ] && break
+    sleep 2
+done
+if [ -z "$REPORTED" ]; then
+    say "The service did not answer within ninety seconds"
+elif [ "$REPORTED" != "$VERSION" ] && [ "$VERSION" != unknown ]; then
+    say "The service answered as $REPORTED, expected $VERSION"
+else
+    # Sustained health, not the first moment it spoke. A service that starts and
+    # dies seconds later used to pass this and take the only working copy with it.
+    sleep 6
+    if systemctl is-active --quiet "$SERVICE" && [ "$(answer)" = "$REPORTED" ]; then
+        HEALTHY=yes
         say "Answering as version $REPORTED"
+    else
+        say "The service answered once and then stopped"
     fi
 fi
 
 if [ "$HEALTHY" = yes ]; then
-    # Keep the previous release. Disk is cheap; a Pi with no way back is not.
-    ls -1dt "${RELEASES}"/* 2>/dev/null | tail -n +3 | xargs -r rm -rf
+    # Keep exactly this release and the one it replaced. Disk is cheap; a Pi
+    # with no way back is not. Chosen by name, not by date: the two newest
+    # folders are not always these two -- an abandoned update leaves a newer
+    # folder behind, and sorting by date then deleted the real way back.
+    for old in "${RELEASES}"/*; do
+        [ -d "$old" ] || continue
+        case "$(readlink -f "$old")" in
+            "$(readlink -f "$THIS_RELEASE")"|"${PREVIOUS_TARGET:-/nonexistent}") ;;
+            *) rm -rf "$old" ;;
+        esac
+    done
 else
     journalctl -u "$SERVICE" -n 30 --no-pager || true
     if [ -n "$PREVIOUS_TARGET" ] && [ -d "$PREVIOUS_TARGET" ]; then
         say "Putting the previous version back"
-        ln -sfn "$PREVIOUS_TARGET" "${APP_DIR}.new"
-        mv -Tf "${APP_DIR}.new" "$APP_DIR"
+        ln -sfn "$PREVIOUS_TARGET" "${CURRENT}.new"
+        mv -Tf "${CURRENT}.new" "$CURRENT"
         systemctl restart "$SERVICE" 2>/dev/null || true
     fi
     die "The service did not start. The log above says why; the previous version was restored."
@@ -286,9 +332,9 @@ fi
 
 sleep 3
 printf '\n'
-if PYTHONPATH="$APP_DIR" python3 - <<'PYEOF'
+if PYTHONPATH="$CURRENT" python3 - <<'PYEOF'
 import sys
-sys.path.insert(0, "/usr/lib/pitrac-easy-connect")
+sys.path.insert(0, "/usr/lib/pitrac-easy-connect-releases/current")
 from pathlib import Path
 from pitrac_easy_connect.common.identity import IdentityStore
 

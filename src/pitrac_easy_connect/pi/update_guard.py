@@ -437,12 +437,20 @@ def register_guard(journal_path: Path, journal) -> None:  # pragma: no cover - P
 
 
 def unregister_guard(journal) -> None:  # pragma: no cover - Pi only
+    """Stop the guard running at boot. Called by the guard itself, as it ends.
+
+    No daemon-reload: this runs inside the guard's own unit, and reloading with
+    its file gone leaves systemd holding a unit with default settings -- a
+    90-second start limit -- for a guard that may have been running for
+    minutes. On a real enclosure that killed the guard at the end of a
+    rollback. Removing the file is enough; the next reload forgets the unit.
+    """
+
     _systemctl("disable", GUARD_UNIT)
     try:
         (Path("/etc/systemd/system") / GUARD_UNIT).unlink()
     except OSError:
         pass
-    _systemctl("daemon-reload")
 
 
 GUARD_UNIT_TEMPLATE = """\
@@ -457,8 +465,8 @@ Type=oneshot
 ExecStart=/usr/bin/python3 {script} --journal {journal}
 RemainAfterExit=no
 TimeoutStartSec=900
-# The one thing this exists to do is move the live symlink back.
-ReadWritePaths=/usr/lib/pitrac-easy-connect
+# The one thing this exists to do is move the live symlink back. It lives
+# beside the releases, which is the only place in /usr it may write.
 ReadWritePaths=/usr/lib/pitrac-easy-connect-releases
 ReadWritePaths=/var/lib/pitrac-easy-connect
 
@@ -597,23 +605,27 @@ def _await_health(journal, health_path: Path, version: str, release: Path,
     return _alive(int(health.get("pid") or 0))
 
 
-def _prune_releases(journal, keep: int = 2) -> None:
-    """Keep the live release and the one to go back to; drop older ones.
+def _prune_releases(journal) -> None:
+    """Keep the live release and the one it replaced; drop the rest.
 
     This runs here because on the enclosure it can run nowhere else: the
     updater's own pruning is after a restart that ends its process.
+
+    The one kept is the journal's previous release, by name. It used to be the
+    newest other folder by date, and an update that had been rolled back
+    leaves a newer folder behind: on a real enclosure that kept a deliberately
+    broken release as the way back and deleted the working one.
     """
 
     releases = Path(journal["releasesDir"])
     live = Path(os.path.realpath(str(journal["linkPath"])))
+    previous = Path(os.path.realpath(str(journal["previousReleasePath"])))
     try:
         found = [path for path in releases.iterdir() if path.is_dir() and not path.is_symlink()]
     except OSError:
         return
-    found.sort(key=lambda path: path.stat().st_mtime, reverse=True)
-    keeping = [path for path in found if path != live][: max(keep - 1, 0)]
     for path in found:
-        if path == live or path in keeping:
+        if Path(os.path.realpath(str(path))) in (live, previous):
             continue
         if path.parent != releases:            # pragma: no cover - defensive
             continue

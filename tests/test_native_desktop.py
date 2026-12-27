@@ -27,7 +27,8 @@ def test_native_is_reported_only_after_the_creation_callback(tmp_path, monkeypat
     seen = []
     focused = threading.Event()
 
-    def create(_url, on_created, on_activation_ready, on_close_ready, on_started):
+    def create(_url, on_created, on_activation_ready, on_close_ready, on_started,
+               on_fullscreen_ready):
         seen.append(service.window_state()["state"])
         on_activation_ready(lambda: (seen.append("focused"), focused.set()))
         on_close_ready(lambda: seen.append("closed"))
@@ -52,7 +53,8 @@ def test_restart_acknowledgement_waits_until_native_window_is_shown(tmp_path, mo
     service = CompanionService(config_path=tmp_path / "c.json", discovery_port=0)
     seen = []
 
-    def create(_url, on_created, on_activation_ready, on_close_ready, on_started):
+    def create(_url, on_created, on_activation_ready, on_close_ready, on_started,
+               on_fullscreen_ready):
         seen.append("creating")
         on_created()
         seen.append("shown")
@@ -197,9 +199,10 @@ def _geometry_used(**overrides):
         settings = {}
 
         @staticmethod
-        def create_window(title, url, width, height, min_size):
+        def create_window(title, url, width, height, min_size, background_color, hidden):
             captured.update(title=title, url=url, width=width, height=height,
-                            min_size=min_size)
+                            min_size=min_size,
+                            background_color=background_color, hidden=hidden)
             return FakeWindow()
 
         @staticmethod
@@ -251,3 +254,26 @@ def test_the_minimum_size_does_not_trap_a_small_screen():
     minimum = _geometry_used()["min_size"]
     screen_w, screen_h = SMALLEST_SCREEN
     assert minimum[0] <= screen_w and minimum[1] <= screen_h
+
+
+def test_native_window_opens_in_the_same_colour_as_the_page():
+    from pitrac_easy_connect.companion.page import PAGE
+
+    used = _geometry_used()
+    assert "--bg:" + used["background_color"] in PAGE
+
+
+@pytest.mark.parametrize("platform,hidden", [("darwin", True), ("win32", False)])
+def test_the_window_waits_for_home_only_where_that_is_known_to_work(
+    monkeypatch, platform, hidden
+):
+    """Hidden until Home loads on macOS; opened at once on Windows.
+
+    A hidden window is revealed from the backend's "shown" event. macOS fires
+    it for a hidden window; on Windows the release build's real-window check
+    saw the window never leave "starting", which on a desktop would be an app
+    that never appears.
+    """
+
+    monkeypatch.setattr(window.sys, "platform", platform)
+    assert _geometry_used()["hidden"] is hidden

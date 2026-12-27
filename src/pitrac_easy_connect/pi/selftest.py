@@ -18,7 +18,7 @@ ones that matter: an enclosure that is still being assembled must say the
 cameras are missing, not quietly leave them out of the total.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, List, Optional
 
 from ..common.errors import (
@@ -32,9 +32,14 @@ from ..common.errors import (
     PI_WEB_STOPPED,
     PI_MEASURE_STOPPED,
     PI_NO_MODELS,
+    PI_NO_RELAY_TARGET,
+    PI_PITRAC_UNSUPPORTED,
+    PI_STROBE_UNSAFE,
     ErrorInfo,
 )
 from ..common.states import State
+from ..models import Simulator
+from .pitrac import CONNECTED
 
 PASS = "pass"
 FAIL = "fail"
@@ -49,6 +54,29 @@ HOT_CELSIUS = 82.0
 REQUIRED_CAMERAS = 2
 
 
+#: What each check is called, for when it fails to say so itself, and whether
+#: play depends on knowing.
+WHAT_CHECKS_ARE = {
+    "_hardware": ("hardware", "Raspberry Pi model", True),
+    "_storage": ("storage", "Memory card space", True),
+    "_temperature": ("temperature", "Temperature", True),
+    "_power": ("power", "Power supply", True),
+    "_clock": ("clock", "Clock", False),
+    "_configuration": ("configuration", "Saved settings", False),
+    "_cameras": ("cameras", "Cameras", True),
+    "_pitrac_web": ("pitracWeb", "PiTrac dashboard", True),
+    "_calibration": ("calibration", "Camera calibration", True),
+    "_strobe": ("strobe", "Strobe", True),
+    "_pitrac_measurement": ("pitracMeasurement", "PiTrac measurement", True),
+    "_pitrac_models": ("pitracModels", "Ball detection models", True),
+    "_pitrac_target": ("pitracTarget", "Shot delivery", True),
+    "_network": ("network", "Network", True),
+    "_companion": ("companion", "Your computer", True),
+    "_simulator": ("simulator", "Golf simulator", True),
+    "_updates": ("updates", "Automatic updates", False),
+}
+
+
 @dataclass(frozen=True)
 class CheckResult:
     key: str
@@ -57,6 +85,8 @@ class CheckResult:
     detail: str = ""
     error: Optional[ErrorInfo] = None
     critical: bool = False
+    #: Why it failed, with the evidence, when the check can tell.
+    diagnosis: Optional[Dict[str, Any]] = None
 
     @property
     def blocks_play(self) -> bool:
@@ -81,6 +111,8 @@ class CheckResult:
         }
         if self.error is not None:
             value["error"] = self.error.as_dict()
+        if self.diagnosis is not None:
+            value["diagnosis"] = self.diagnosis
         return value
 
 
@@ -135,6 +167,7 @@ class SelfTest:
         config_problems: Callable[[], List[str]],
         relay_listening: Optional[Callable[[], bool]] = None,
         models_dir=None,
+        update_problems: Optional[Callable[[], List[str]]] = None,
     ):
         self.backend = backend
         self.pitrac = pitrac
@@ -145,10 +178,22 @@ class SelfTest:
         self.simulator_status = simulator_status
         self.config_problems = config_problems
         self.relay_listening = relay_listening
+        #: Only on an installed enclosure, where updates replace the software.
+        self.update_problems = update_problems
+        self._run_facts = None
+
+    def _facts(self):
+        """The system's facts, read once per run: five checks used to read them
+        five times, each a vcgencmd and a timedatectl."""
+
+        if self._run_facts is None:
+            self._run_facts = self.backend.system_facts()
+        return self._run_facts
 
     def run(self) -> SelfTestReport:
+        self._run_facts = None
         report = SelfTestReport()
-        for check in (
+        checks = (
             self._hardware,
             self._storage,
             self._temperature,
@@ -156,26 +201,34 @@ class SelfTest:
             self._clock,
             self._configuration,
             self._cameras,
-            self._calibration,
             self._pitrac_web,
+            self._calibration,
+            self._strobe,
             self._pitrac_measurement,
             self._pitrac_models,
             self._pitrac_target,
             self._network,
             self._companion,
             self._simulator,
-        ):
+        )
+        if self.update_problems is not None:
+            checks += (self._updates,)
+        for check in checks:
             try:
                 report.checks.append(check())
             except Exception as exc:
                 # A check that throws is a check that did not run. It must not
-                # be recorded as a pass, and it must not stop the others.
+                # be recorded as a pass, and it must not stop the others. And if
+                # play depends on it, not knowing has to stop play: a camera
+                # check that crashed used to leave the enclosure ready.
+                key, title, critical = WHAT_CHECKS_ARE[check.__name__]
                 report.checks.append(
                     CheckResult(
-                        key=check.__name__.lstrip("_"),
-                        title=check.__name__.lstrip("_").replace("_", " ").title(),
+                        key=key,
+                        title=title,
                         status=UNAVAILABLE,
-                        detail="This check could not run: {}".format(exc),
+                        detail="{} could not be checked: {}".format(title, exc),
+                        critical=critical,
                     )
                 )
         return report
@@ -183,7 +236,7 @@ class SelfTest:
     # --- The machine ------------------------------------------------------
 
     def _hardware(self) -> CheckResult:
-        facts = self.backend.system_facts()
+        facts = self._facts()
         if facts.is_supported_hardware:
             return CheckResult(
                 "hardware", "Raspberry Pi model", PASS, "{} · {}".format(facts.model, facts.os_name)
@@ -198,7 +251,7 @@ class SelfTest:
         )
 
     def _storage(self) -> CheckResult:
-        facts = self.backend.system_facts()
+        facts = self._facts()
         gigabytes = facts.free_bytes / 1024**3
         if facts.free_bytes < LOW_STORAGE_BYTES or facts.free_percent < LOW_STORAGE_PERCENT:
             return CheckResult(
@@ -212,7 +265,7 @@ class SelfTest:
         return CheckResult("storage", "Memory card space", PASS, "{:.1f} GB free".format(gigabytes))
 
     def _temperature(self) -> CheckResult:
-        facts = self.backend.system_facts()
+        facts = self._facts()
         if facts.temperature_c is None:
             return CheckResult(
                 "temperature", "Temperature", UNAVAILABLE, "No temperature sensor was found"
@@ -225,7 +278,7 @@ class SelfTest:
         return CheckResult("temperature", "Temperature", PASS, reading)
 
     def _power(self) -> CheckResult:
-        facts = self.backend.system_facts()
+        facts = self._facts()
         if facts.throttled_flags is None:
             return CheckResult("power", "Power supply", UNAVAILABLE, "Power reporting is not available")
         if facts.under_voltage_now:
@@ -239,7 +292,7 @@ class SelfTest:
         return CheckResult("power", "Power supply", PASS, "Steady")
 
     def _clock(self) -> CheckResult:
-        facts = self.backend.system_facts()
+        facts = self._facts()
         if facts.clock_synchronized:
             return CheckResult("clock", "Clock", PASS, "Set correctly")
         # Play does not need the clock. Verifying a signed download does.
@@ -261,6 +314,19 @@ class SelfTest:
 
     # --- PiTrac itself ----------------------------------------------------
 
+    def _updates(self) -> CheckResult:
+        """Whether an update could actually be installed here, before one is tried.
+
+        Every update on a real enclosure used to fail at the last moment, for
+        reasons that were true from the moment the service started: a missing
+        permission and a read-only directory. Both are visible up front.
+        """
+
+        problems = self.update_problems() if self.update_problems else []
+        if problems:
+            return CheckResult("updates", "Automatic updates", WARN, " ".join(problems))
+        return CheckResult("updates", "Automatic updates", PASS, "Ready to install updates")
+
     def _cameras(self) -> CheckResult:
         cameras = self.backend.cameras()
         if len(cameras) >= REQUIRED_CAMERAS:
@@ -270,38 +336,115 @@ class SelfTest:
                 PASS,
                 "{} cameras detected".format(len(cameras)),
             )
+        detail = "{} of {} cameras detected".format(len(cameras), REQUIRED_CAMERAS)
+        error = PI_NO_CAMERA
+        diagnosis = None
+        # Why, not just how many: reseating a cable, editing config.txt and
+        # reinstalling camera software are different jobs. The diagnosis is a
+        # help, never a gate -- if it cannot be worked out, the count stands.
+        try:
+            from .camera_diagnosis import diagnose
+
+            evidence = self.backend.camera_evidence(len(cameras), REQUIRED_CAMERAS)
+            found = diagnose(evidence)
+            if found.cause != "ok":
+                detail = "{}. {}".format(detail, found.finding)
+                error = replace(PI_NO_CAMERA, next_step=found.fix)
+                diagnosis = dict(found.as_dict(), evidence=evidence.as_dict())
+        except Exception:
+            pass
         return CheckResult(
             "cameras",
             "Cameras",
             FAIL,
-            "{} of {} cameras detected".format(len(cameras), REQUIRED_CAMERAS),
-            PI_NO_CAMERA,
+            detail,
+            error,
             critical=True,
+            diagnosis=diagnosis,
         )
 
     def _calibration(self) -> CheckResult:
-        if self.pitrac.is_calibrated():
-            return CheckResult("calibration", "Camera calibration", PASS, "Calibration data found")
+        snapshot = self.pitrac.snapshot()
+        if not snapshot.readable:
+            return self._unknown("calibration", "Camera calibration", snapshot)
+        missing = snapshot.uncalibrated()
+        if not missing:
+            return CheckResult(
+                "calibration", "Camera calibration", PASS, "Both cameras are calibrated",
+                critical=True,
+            )
         return CheckResult(
             "calibration",
             "Camera calibration",
             FAIL,
-            "No calibration data has been saved",
+            "Not calibrated yet: {}".format(", ".join(missing)),
             PI_NO_CALIBRATION,
             critical=True,
+        )
+
+    def _strobe(self) -> CheckResult:
+        """Whether PiTrac considers the strobe safe to fire.
+
+        Only boards with an adjustable strobe need calibrating, and PiTrac
+        refuses to start measuring until they are.
+        """
+
+        snapshot = self.pitrac.snapshot()
+        if not snapshot.readable:
+            return self._unknown("strobe", "Strobe", snapshot)
+        strobe = snapshot.strobe
+        if strobe.get("safe"):
+            return CheckResult(
+                "strobe",
+                "Strobe",
+                PASS,
+                "Calibrated" if strobe.get("required") else "This board needs no calibration",
+                critical=True,
+            )
+        return CheckResult(
+            "strobe", "Strobe", FAIL, str(strobe.get("reason") or "Not calibrated"),
+            PI_STROBE_UNSAFE, critical=True,
+        )
+
+    @staticmethod
+    def _unknown(key: str, title: str, snapshot) -> CheckResult:
+        """PiTrac could not be read, so this is not known either way."""
+
+        if snapshot.reachable:
+            return CheckResult(
+                key, title, UNAVAILABLE, snapshot.detail, PI_PITRAC_UNSUPPORTED, critical=True
+            )
+        return CheckResult(
+            key, title, UNAVAILABLE, "PiTrac is not answering, so this is not known",
+            PI_WEB_STOPPED, critical=True,
         )
 
     def _pitrac_web(self) -> CheckResult:
         from .pitrac import PITRAC_WEB_SERVICE
 
+        # Answering is the test, not what systemd thinks: every measured shot
+        # goes through this server on its way out, so a running unit that does
+        # not answer delivers nothing.
+        snapshot = self.pitrac.snapshot()
+        if snapshot.readable:
+            return CheckResult(
+                "pitracWeb", "PiTrac dashboard", PASS, "Running", critical=True
+            )
+        if snapshot.reachable:
+            return CheckResult(
+                "pitracWeb", "PiTrac dashboard", FAIL, snapshot.detail,
+                PI_PITRAC_UNSUPPORTED, critical=True,
+            )
         status = self.backend.service_status(PITRAC_WEB_SERVICE)
         if not status.present:
-            return CheckResult(
-                "pitracWeb", "PiTrac dashboard", UNAVAILABLE, "The dashboard service is not installed"
-            )
-        if status.active:
-            return CheckResult("pitracWeb", "PiTrac dashboard", PASS, "Running")
-        return CheckResult("pitracWeb", "PiTrac dashboard", FAIL, status.detail, PI_WEB_STOPPED)
+            detail = "The dashboard service is not installed"
+        elif status.active:
+            detail = "Running, but not answering"
+        else:
+            detail = status.detail or "Stopped"
+        return CheckResult(
+            "pitracWeb", "PiTrac dashboard", FAIL, detail, PI_WEB_STOPPED, critical=True
+        )
 
     def _pitrac_measurement(self) -> CheckResult:
         from .pitrac import PITRAC_PROCESS
@@ -362,17 +505,33 @@ class SelfTest:
                 CFG_WRITE_FAILED,
                 critical=True,
             )
-        if not self.pitrac.points_at_relay(self.relay_ports):
+        snapshot = self.pitrac.snapshot()
+        if not snapshot.readable:
+            return self._unknown("pitracTarget", "Shot delivery", snapshot)
+        port = self.relay_ports[Simulator.GSPRO]
+        target = snapshot.relay_target(port)
+        if target is None or not target.correct:
+            detail = "PiTrac has no simulator pointed at Easy-Connect"
+        elif not target.on:
+            detail = "The Easy-Connect simulator is turned off in PiTrac"
+        elif target.status != CONNECTED:
+            detail = "PiTrac is not connected to Easy-Connect yet"
+            if target.detail:
+                detail += ": {}".format(target.detail)
+        else:
+            doubled = snapshot.direct_gspro_targets(port)
+            if doubled:
+                # Not a failure: shots do arrive. They may arrive twice.
+                return CheckResult(
+                    "pitracTarget", "Shot delivery", PASS,
+                    "PiTrac is sending shots to Easy-Connect, and also straight to GSPro at {}. "
+                    "Turn that one off in PiTrac if shots count twice.".format(", ".join(doubled)),
+                )
             return CheckResult(
-                "pitracTarget",
-                "Shot delivery",
-                FAIL,
-                "PiTrac is not pointed at Easy-Connect",
-                CFG_WRITE_FAILED,
-                critical=True,
+                "pitracTarget", "Shot delivery", PASS, "PiTrac is sending shots to Easy-Connect"
             )
         return CheckResult(
-            "pitracTarget", "Shot delivery", PASS, "PiTrac is sending shots to Easy-Connect"
+            "pitracTarget", "Shot delivery", FAIL, detail, PI_NO_RELAY_TARGET, critical=True
         )
 
     # --- The path to the simulator ---------------------------------------
@@ -420,6 +579,16 @@ class SelfTest:
             )
         from ..common.errors import SIM_NOT_RUNNING, lookup
 
+        if status.get("local"):
+            # The Local Range is drawn by the computer itself. There is no
+            # simulator to open and nothing to prove with a test shot.
+            ready = bool(status.get("ready"))
+            return CheckResult(
+                "simulator", "Local Range", PASS if ready else FAIL,
+                status.get("message", ""),
+                None if ready else lookup(str(status.get("errorCode", ""))),
+                critical=True,
+            )
         if status.get("ready"):
             return CheckResult(
                 "simulator",
@@ -470,7 +639,10 @@ def state_for(report: SelfTestReport, network: Dict[str, Any], companion: bool) 
         if connection.get("isHotspot") and not network.get("directMode"):
             return State.SETUP_REQUIRED
 
-    if blocking & {"hardware", "cameras", "calibration", "pitracMeasurement", "pitracTarget"}:
+    if blocking & {
+        "hardware", "storage", "temperature", "power", "cameras", "pitracWeb", "calibration",
+        "strobe", "pitracMeasurement", "pitracModels", "pitracTarget",
+    }:
         return State.RECOVERY_REQUIRED
     if blocking & {"companion"}:
         return State.SETUP_REQUIRED

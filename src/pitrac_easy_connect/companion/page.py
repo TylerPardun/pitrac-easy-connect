@@ -1,11 +1,4 @@
-"""The Companion window.
-
-One line saying where things stand, and at most one thing to do about it.
-
-Everything that is not "can I play right now" lives behind Advanced. Shot data
-is not here at all — PiTrac's own dashboard already does that well, so this
-links to it rather than growing a second version.
-"""
+"""The desktop interface for connection, setup, practice and shot history."""
 
 PAGE = r"""<!doctype html>
 <html lang="en">
@@ -43,8 +36,8 @@ PAGE = r"""<!doctype html>
      settled width, not a phone column that happens to be centred. The
      cap keeps a line of text short enough to read; the guide below
      stays narrow because one question at a time reads better that way. */
-  main{width:min(820px,calc(100% - 64px));padding:40px 0}
-  body.guiding main{width:min(440px,calc(100% - 40px))}
+  main{width:min(1080px,calc(100% - 64px));padding:40px 0}
+  body.guiding main{width:min(920px,calc(100% - 40px))}
   .framehint{padding:14px 18px;color:var(--faint);font-size:.85rem;text-align:center}
 
   /* Shots: a table you can actually read, not a dashboard. */
@@ -65,11 +58,46 @@ PAGE = r"""<!doctype html>
   table.shot td{padding:8px 8px 8px 0;border-bottom:1px solid var(--line-soft);color:var(--muted)}
   table.shot td:first-child{color:var(--text);font-weight:600}
   table.shot td.num{text-align:right;padding-right:14px}
+  table.shot th.num{text-align:right}
   table.shot tr.lost td{color:var(--red);opacity:.75}
   .scroller{overflow-x:auto}
   .camrow{display:flex;justify-content:space-between;gap:12px;padding:9px 0;
     border-bottom:1px solid var(--line-soft);font-size:.87rem}
   .camrow span:first-child{color:var(--muted)}
+  .camview{position:relative;background:#000;border:1px solid var(--line);border-radius:12px;
+    overflow:hidden;aspect-ratio:1456/1088;max-height:58vh;margin:12px auto 0}
+  .camview canvas{display:block;width:100%;height:100%;object-fit:contain}
+  .camhint{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+    padding:24px;text-align:center;color:var(--muted);font-size:.92rem;line-height:1.45}
+  .cammeters{display:grid;grid-template-columns:2fr 1fr 1fr;gap:9px;margin-top:14px}
+  .cammeters>div{border:1px solid var(--line);border-radius:10px;background:var(--panel);padding:10px 12px}
+  .cammeters span{display:block;color:var(--muted);font-size:.75rem;font-weight:700}
+  .cammeters b{font-size:1.25rem;font-variant-numeric:tabular-nums}
+  .cambar{position:relative;height:6px;border-radius:3px;background:var(--line-soft);margin-top:8px}
+  .cambar em{position:absolute;left:0;top:0;bottom:0;border-radius:3px;background:var(--accent)}
+  .cambar s{position:absolute;top:-3px;bottom:-3px;width:2px;background:var(--text);text-decoration:none}
+  [data-cam].on{border-color:var(--accent);color:var(--text)}
+  .calstep{border:1px solid var(--line);border-radius:12px;background:var(--panel);padding:14px 16px;margin-top:10px}
+  .calstep h4{margin:0;font-size:1rem;display:flex;gap:10px;align-items:center;justify-content:space-between}
+  .calstep p{margin:6px 0 0;color:var(--muted);font-size:.88rem;line-height:1.45}
+  .calchip{font-size:.72rem;font-weight:800;letter-spacing:.04em;padding:3px 8px;border-radius:999px;
+    border:1px solid var(--line);color:var(--muted);white-space:nowrap}
+  .calchip.done{background:var(--accent);color:var(--accent-text);border-color:var(--accent)}
+  .calchip.bad{border-color:var(--red);color:var(--red)}
+  .calcam{display:grid;grid-template-columns:auto 1fr auto;gap:10px;align-items:center;
+    padding:10px 0 0;margin-top:10px;border-top:1px solid var(--line-soft)}
+  .calcam b{font-size:.9rem}
+  .calcam .calchip,.calcam select{justify-self:start}
+  .calcam .acts{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+  .calcam .acts button,.calstep .acts button{padding:7px 12px;font-size:.84rem}
+  .calrun{grid-column:1/-1;font-size:.85rem;color:var(--muted);line-height:1.5}
+  .calrun .hint{color:var(--text);font-weight:650}
+  .calbars{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:6px}
+  .calbars div span{display:block;font-size:.72rem}
+  .calbars .cambar{margin-top:4px}
+  .calbad{color:var(--red);font-size:.86rem;margin-top:8px;line-height:1.45}
+  .calstep select{padding:7px 10px;border-radius:8px;border:1px solid var(--line);
+    background:var(--bg);color:var(--text);font:inherit;font-size:.84rem}
   .shotgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:9px}
   .shotgrid a{display:block;border:1px solid var(--line);border-radius:9px;overflow:hidden;
     background:var(--panel);text-decoration:none}
@@ -124,8 +152,7 @@ PAGE = r"""<!doctype html>
     border-color:var(--line);border-radius:14px;font-weight:400}
   .board button:hover:not(:disabled){border-color:var(--accent)}
   .board button:disabled{cursor:default;opacity:.55}
-  /* An odd number of cards would leave the last one alone on half a row. */
-  .board button:last-child:nth-child(odd){grid-column:1/-1}
+
   .board .t{font-weight:700;font-size:1rem;color:var(--text);display:block}
   .board .d{font-size:.85rem;color:var(--muted);margin-top:4px;display:block;
     line-height:1.4}
@@ -144,81 +171,27 @@ PAGE = r"""<!doctype html>
     border:1px solid rgba(255,125,115,.35);background:rgba(255,125,115,.06)}
   .err h2{margin:0 0 6px;font-size:.95rem;font-weight:650;color:var(--red)}
   .err p{margin:0;color:var(--muted);font-size:.88rem}
-  .err .code{margin-top:8px;color:var(--faint);font-size:.74rem;letter-spacing:.07em;
-    font-family:ui-monospace,Menlo,Consolas,monospace}
 
-  /* An update is worth mentioning, never worth interrupting for. */
-  .update{margin-top:22px;padding:13px 15px;border-radius:11px;border:1px solid var(--line);
+  /* A newer version, at the top of the startup page until it is installed. */
+  .update{margin:0 0 22px;padding:13px 15px;border-radius:11px;border:1px solid var(--line);
     background:var(--panel);display:flex;gap:12px;align-items:center;justify-content:space-between}
+  .update.offer{border-color:var(--accent)}
+  .update.offer strong{display:block;color:var(--text);font-size:.95rem;margin-bottom:2px}
   .update span{color:var(--muted);font-size:.87rem}
   .update button{width:auto;padding:8px 14px;font-size:.84rem;flex:none}
   .update-actions{display:flex;gap:8px;flex:none}
 
-  /* The one thing that stays visible after the update card above is
-     dismissed -- small on purpose, so "I'll deal with it later" never
-     means "I can no longer find it." */
-  .update-pill{margin-top:10px;padding:7px 12px;border-radius:20px;border:1px solid var(--line);
+  /* An update in progress, said quietly. Nothing to press. */
+  .update-pill{margin:0 0 18px;padding:7px 12px;border-radius:20px;border:1px solid var(--line);
     background:var(--panel);display:flex;gap:8px;align-items:center;font-size:.8rem;
-    color:var(--muted);cursor:pointer;width:fit-content}
-  .update-pill.bad{border-color:var(--red);color:var(--red)}
+    color:var(--muted);width:fit-content}
 
   /* Pairing: only ever seen once. */
   .pick{margin-top:22px;display:flex;flex-direction:column;gap:8px}
   body.pairing .status,body.pairing #do,body.pairing #pick,
   body.pairing #update,body.pairing #updateIndicator,body.pairing .adv{display:none}
   /* --- practice range --- */
-  /* Scoped to .on. An unscoped #pane-range beats .pane{display:none} on
-     specificity, which left the range rendering underneath every other tab
-     with its HUD and controls showing through. */
-  #pane-range{padding:0}
-  #pane-range.on{display:flex;flex-direction:column;height:100%}
-  .rangewrap{position:relative;flex:1;min-height:0;background:#0a0f0d}
-  #rangeCanvas{display:block;width:100%;height:100%;outline:none}
-  #rangeCanvas:focus-visible{box-shadow:inset 0 0 0 2px var(--green)}
-  .rangefallback{position:absolute;inset:0;display:flex;align-items:center;
-    justify-content:center;text-align:center;padding:28px;color:var(--muted);
-    font-size:.9rem;line-height:1.6}
-  .rangehud{position:absolute;top:14px;left:14px;pointer-events:none;
-    background:rgba(8,12,10,.68);border:1px solid rgba(255,255,255,.08);
-    border-radius:14px;padding:12px 14px;min-width:132px}
-  .hudrow{display:flex;align-items:baseline;gap:7px;margin:2px 0}
-  .hudlabel{font-size:.62rem;font-weight:800;letter-spacing:.12em;
-    text-transform:uppercase;color:var(--faint);min-width:48px}
-  .hudbig{font-size:1.5rem;font-weight:800;color:var(--text);
-    font-variant-numeric:tabular-nums;line-height:1.1}
-  .hudval{font-size:.9rem;color:var(--muted);font-variant-numeric:tabular-nums}
-  .hudunit{font-size:.7rem;color:var(--faint)}
-  .hudclub{margin-top:6px;font-size:.7rem;font-weight:700;letter-spacing:.08em;
-    text-transform:uppercase;color:var(--green)}
-  .views{position:relative}
-  .viewmenu{position:absolute;bottom:calc(100% + 8px);left:0;z-index:5;
-    display:flex;flex-direction:column;gap:4px;padding:6px;
-    background:var(--card);border:1px solid var(--line);border-radius:12px;
-    box-shadow:0 10px 30px rgba(0,0,0,.45);min-width:150px}
-  .viewmenu.hidden{display:none}
-  .viewmenu .viewbtn{width:100%;text-align:left}
-  .rangebar{position:absolute;left:0;right:0;bottom:0;display:flex;
-    align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;
-    background:linear-gradient(to top,rgba(8,12,10,.92) 40%,rgba(8,12,10,.55) 75%,transparent)}
-  .views,.rangeright{display:flex;gap:6px;align-items:center}
-  .viewbtn{background:rgba(20,26,23,.9);color:var(--muted);border:1px solid var(--line);
-    border-radius:9px;padding:7px 11px;font-size:.76rem;font-weight:600;cursor:pointer;
-    font-family:inherit}
-  .viewbtn:hover{color:var(--text)}
-  .viewbtn.on{background:var(--green);color:#0b0f0d;border-color:var(--green)}
-  .viewbtn:focus-visible{outline:2px solid var(--green);outline-offset:2px}
-  .rangecount{font-size:.72rem;color:var(--muted);font-variant-numeric:tabular-nums;
-    text-align:right;line-height:1.25}
-  .rangeclubs{flex:none;max-height:34%;overflow-y:auto;padding:12px 16px 16px;
-    border-top:1px solid var(--line)}
-  .rangeclub{display:flex;align-items:baseline;gap:10px;padding:7px 0;
-    border-bottom:1px solid var(--line);font-size:.84rem}
-  .rangeclub:last-child{border-bottom:none}
-  .rcname{flex:1;font-weight:700;color:var(--text)}
-  .rcstat{color:var(--muted);font-variant-numeric:tabular-nums;font-size:.78rem}
-  .rcstat b{color:var(--text);font-weight:700}
-  @media (prefers-reduced-motion:reduce){.viewbtn{transition:none}}
-
+/*__RANGE_CSS__*/
   .raw{max-height:260px;overflow:auto;background:var(--bg);border:1px solid var(--line);
     border-radius:10px;padding:10px 12px;font-size:.72rem;line-height:1.5;
     color:var(--muted);white-space:pre;margin-top:8px}
@@ -239,8 +212,13 @@ PAGE = r"""<!doctype html>
   .helpbody li{margin:6px 0}
   .helpbody code{background:var(--line);padding:1px 5px;border-radius:4px;
     font-size:.82rem}
-  .askframe{width:100%;height:420px;border:1px solid var(--line);border-radius:14px;
-    background:var(--bg);display:block}
+  .askway{border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin:10px 0;
+    background:var(--panel)}
+  .askway strong{display:block;font-size:.92rem;margin-bottom:2px}
+  .askway form{display:flex;gap:8px;margin-top:6px}
+  .askway form button{width:auto;flex:none;padding-left:22px;padding-right:22px;margin:0}
+  .askway input{flex:1;min-width:0;padding:11px 12px;border-radius:10px;border:1px solid var(--line);
+    background:var(--bg);color:var(--text);font:inherit}
   .asknote{color:var(--faint);font-size:.82rem;line-height:1.45;margin:2px 0 8px}
   .device{display:flex;justify-content:space-between;align-items:center;gap:12px;
     padding:14px 16px;border:1px solid var(--line);border-radius:11px;background:var(--panel);
@@ -249,6 +227,18 @@ PAGE = r"""<!doctype html>
   .device small{display:block;color:var(--faint);margin-top:3px;font-size:.8rem}
   .tag{font-size:.68rem;font-weight:800;letter-spacing:.06em;color:var(--faint)}
   .tag.on{color:var(--green)}
+  .wifibox{margin-top:20px;display:flex;flex-direction:column;gap:8px}
+  .wifibox.hidden{display:none}
+  .wifilist{display:flex;flex-direction:column;gap:8px;max-height:300px;overflow:auto}
+  .wifibox label{font-size:.8rem;font-weight:650;color:var(--muted);margin-top:6px}
+  .wifibox .wififield{width:100%;padding:13px 15px;border-radius:11px;border:1px solid var(--line);
+    background:var(--panel);color:var(--text);font:inherit;font-size:1rem;font-weight:500;
+    letter-spacing:0;text-align:left;text-transform:none}
+  .wifibox .wifishow{display:flex;align-items:center;gap:8px;font-weight:500}
+  .device .bars{display:flex;align-items:flex-end;gap:2px;height:14px}
+  .device .bars i{width:4px;background:var(--line);border-radius:1px}
+  .device .bars i.on{background:var(--green)}
+  .wificount{font-size:2rem;font-weight:800;font-variant-numeric:tabular-nums;color:var(--text)}
   input[type=text]{width:100%;padding:16px;border-radius:11px;border:1px solid var(--line);
     background:var(--panel);color:var(--text);font:inherit;font-size:1.7rem;font-weight:700;
     letter-spacing:.34em;text-align:center;font-variant-numeric:tabular-nums}
@@ -268,6 +258,7 @@ PAGE = r"""<!doctype html>
     text-transform:uppercase;color:var(--faint)}
   .advbody button,.advbody .linkbtn{padding:11px 14px;font-size:.9rem;font-weight:600}
   .row2{display:grid;grid-template-columns:1fr 1fr;gap:9px}
+  .row2.three{grid-template-columns:repeat(3,1fr)}
   .danger{border-color:rgba(255,125,115,.3);color:var(--red)}
   .danger:hover{border-color:rgba(255,125,115,.55)}
   .kv{display:grid;grid-template-columns:auto 1fr;gap:3px 14px;font-size:.8rem;color:var(--faint);
@@ -277,23 +268,96 @@ PAGE = r"""<!doctype html>
     color:var(--muted);font-size:.85rem}
   .note.good{border-color:rgba(93,220,147,.35);color:var(--green)}
   .note pre{margin:0;white-space:pre-wrap;font:inherit}
+  .masthead{flex:none;display:flex;align-items:center;gap:26px;min-height:58px;padding:0 3.2%;
+    background:#101813;border-bottom:1px solid var(--line);color:var(--text)}
+  .wordmark{display:flex;align-items:center;gap:10px;color:#f6f9ec;font-weight:800;font-size:1.24rem;
+    letter-spacing:-.05em;white-space:nowrap}
+  .wordmark i{display:inline-block;width:25px;height:25px;border-radius:50%;background:var(--accent);
+    position:relative;overflow:hidden}
+  .wordmark i::before{content:"";position:absolute;left:7px;top:4px;width:12px;height:17px;
+    background:#213121;clip-path:polygon(0 0,100% 14%,20% 48%,20% 100%,0 100%)}
+  .masthead .tabs{padding:0;background:none;border:0;align-self:stretch;align-items:stretch;gap:6px}
+  .tabs button{border-radius:0;color:#b3c1b6}
+  .masthead .tool{margin-left:auto;width:auto;padding:6px 10px;border-radius:6px;
+    background:transparent;color:#bac9bd;border:1px solid var(--line);font:600 15px ui-monospace,monospace}
+  body.immersive .masthead{display:none}
+  .centre{align-items:flex-start}
+  main{padding:24px 0 36px}
+  .hero{padding:26px 32px;border:1px solid #415242;border-radius:14px;overflow:hidden;
+    background:linear-gradient(90deg,rgba(12,23,16,.96),rgba(12,23,16,.79) 44%,rgba(12,23,16,.05) 83%),
+      url('/links-course.jpg') center 55%/cover,#192c1e}
+  .hero .status{align-items:center;gap:12px}
+  .hero .dot{margin:0}
+  .hero h1{font-size:clamp(28px,3.6vw,44px);font-weight:650;line-height:1.08;letter-spacing:-.045em}
+  .hero .sub,.hero .why{color:#d3ded4;max-width:56ch}
+  .hero .why:empty,.hero .sub:empty,.do:empty{display:none}
+  .hero .do{margin-top:20px;max-width:390px;flex-direction:row;flex-wrap:wrap}
+  .hero .do button{width:auto;padding:10px 19px;font-size:.92rem}
+  .hero .quiet{background:#15221b;border-color:#526156}
+  .hero .wiz{max-width:240px;margin-bottom:17px}
+  .hero .wizstep{color:#c6d7c8}
+  body.guiding .centre{align-items:center}
+  body.guiding .hero{padding:clamp(32px,5vw,64px) 5%;min-height:255px;display:flex;
+    flex-direction:column;justify-content:center}
+  body.guiding .help,body.guiding .wifibox,body.guiding .pick{max-width:680px;margin-inline:auto}
+  .board{margin:16px 0 0;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px}
+  .board button{grid-column:span 2;border-radius:10px;
+    background:#17231b;position:relative;padding:18px 33px 18px 16px}
+  .board button::after{content:"›";position:absolute;right:14px;top:15px;color:#b5ce9c}
+  .board button:nth-child(n+4){grid-column:span 3;background:#111a15}
+  .board .d{font-size:.81rem;color:#b1c1b4}
+  .advbody{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start;gap:18px}
+  .advbody section{display:grid;gap:7px}
+  .advbody #note,.advbody #knownPis{grid-column:1/-1}
+  .shots h1{font-size:2rem;letter-spacing:-.04em;margin:2px 0 20px}
+  .shots .clubrow{padding:15px 18px;background:var(--panel);border-radius:12px}
+  .shots select{flex:0 1 210px}
+  .shots .clubnote{flex:1;min-width:180px}
+  dialog{width:min(700px,92vw);max-height:82vh;overflow:auto;padding:22px;
+    color:var(--text);background:#111b15;border:1px solid #405347;border-radius:14px}
+  dialog::backdrop{background:rgba(3,8,5,.74)}
+  .dialoghead{display:flex;align-items:center;justify-content:space-between;gap:16px}
+  .dialoghead h2{margin:0;font-size:1.35rem}
+  .dialoghead button,dialog .quiet{width:auto;padding:7px 14px}
+  dialog .raw{white-space:pre-wrap;overflow-wrap:anywhere}
+  .panealert{margin:0 3%;flex:none}
+  .panealert .err{margin:8px 0}
+  @media(max-width:740px){
+    .masthead{gap:8px;padding:0 10px}.tabs button{padding:8px;font-size:.78rem}
+    .board{grid-template-columns:1fr 1fr}.board button,.board button:nth-child(n+4),
+    .board button:last-child:nth-child(odd){grid-column:auto}
+    .advbody{grid-template-columns:1fr}.hero{padding:24px 18px}
+  }
+  body.starting #pane-play{visibility:hidden}
   .hidden{display:none}
 </style>
 </head>
-<body>
-<nav class="tabs hidden" id="tabs">
-  <button data-pane="play" class="on">Play</button>
-  <button data-pane="simulator">Simulator</button>
-  <button data-pane="range">Range</button>
-  <button data-pane="shots">Shots</button>
-  <button data-pane="pitrac">PiTrac</button>
-  <button data-pane="setup">Setup</button>
-</nav>
+<body class="starting">
+<header class="masthead">
+  <div class="wordmark" aria-label="PiTrac"><i aria-hidden="true"></i>PiTrac</div>
+  <nav class="tabs hidden" id="tabs" aria-label="Main navigation">
+    <button data-pane="play" class="on" aria-current="page">Home</button>
+    <button data-pane="range">Practice range</button>
+    <button data-pane="shots">Shot history</button>
+    <button data-pane="cameras">Cameras</button>
+    <button data-pane="simulator">Play mode</button>
+  </nav>
+  <button class="tool" id="openConsole" title="Developer console (Alt+Shift+D)"
+    aria-label="Open developer console" aria-haspopup="dialog">›_</button>
+</header>
+<div class="panealert" id="paneAlert"></div>
 
 <div class="pane on" id="pane-play"><div class="centre">
 <main>
-  <div class="brand">PiTrac Easy-Connect</div>
 
+
+  <!-- A newer version, offered first and kept until it is installed: nobody
+       should play on outdated code without knowing. PiTrac follows by itself
+       once this computer is updated. See renderUpdate(). -->
+  <div id="update"></div>
+  <div class="update-pill hidden" id="updateIndicator"></div>
+
+  <div class="hero" id="playHero">
   <div class="wiz hidden" id="wiz">
     <div class="wizrail" id="wizRail"></div>
     <div class="wizstep" id="wizStep"></div>
@@ -308,24 +372,24 @@ PAGE = r"""<!doctype html>
     </div>
   </div>
 
-  <div id="err"></div>
+    <div class="do" id="do"></div>
+  </div>
+  <div id="homeAlert"><div id="err" role="alert"></div></div>
 
   <details class="help hidden" id="help">
     <summary id="helpTitle"></summary>
     <div class="helpbody" id="helpBody"></div>
   </details>
 
-  <div class="do" id="do"></div>
+  <div class="wifibox hidden" id="wifiBox"></div>
+  <div id="wifiActions"></div>
+
 
   <!-- Where to go next, shown once setup is done. The tab bar says the
        same thing in five words; this says it with the state of each
        place attached, which is what tells you which one you wanted. -->
   <div class="board hidden" id="board"></div>
 
-  <!-- Stays put once an update matters, whether or not the card below has
-       been dismissed -- see renderUpdateIndicator(). -->
-  <div class="update-pill hidden" id="updateIndicator"></div>
-  <div id="update"></div>
 
   <div class="pick hidden" id="pick"></div>
 
@@ -336,98 +400,70 @@ PAGE = r"""<!doctype html>
   <div class="pick hidden" id="knownPis"></div>
 
   <div class="pick hidden" id="askBox">
-    <iframe class="askframe" id="askFrame" title="PiTrac setup page"></iframe>
-    <div class="asknote" id="askNote"></div>
+    <h3 id="askHead">This PiTrac already has a computer</h3>
+    <div class="asknote">PiTrac remembers every computer it has paired with and talks to one at a
+      time. To add this one, put PiTrac in pairing mode in either of these ways.</div>
+    <div class="askway">
+      <strong>With the owner card</strong>
+      <div class="asknote">Type the password printed on PiTrac's owner card. It is the same as the
+        PiTrac setup Wi-Fi password.</div>
+      <form id="askCardForm" autocomplete="off">
+        <input type="password" id="askCard" placeholder="Owner card password" autocomplete="off">
+        <button class="primary" id="askCardPair" type="submit">Pair this computer</button>
+      </form>
+    </div>
+    <div class="askway">
+      <strong>From a computer PiTrac already knows</strong>
+      <div class="asknote">On that computer, open Device settings and press Add another computer. Then,
+        within five minutes, press Pair this computer here.</div>
+      <button class="quiet" id="askRetry">Pair this computer</button>
+    </div>
+    <div class="asknote">Once paired, this computer is the one connected. The other stays paired.</div>
     <button class="quiet" id="cancelPair">Back</button>
   </div>
 
   <details class="adv" id="adv">
-    <summary>Advanced</summary>
+    <summary>Device settings</summary>
     <div class="advbody">
-      <h3>Simulator</h3>
-      <div class="row2">
-        <button class="quiet" data-sim="gspro" id="simGspro">GSPro</button>
-        <button class="quiet" data-sim="e6" id="simE6">E6 Connect</button>
-      </div>
-
-      <h3>PiTrac</h3>
+      <section><h3>PiTrac</h3>
+      <button class="quiet" id="changeWifi">Change PiTrac's Wi-Fi</button>
       <button class="quiet" id="setupLink">Open the PiTrac setup page</button>
       <button class="quiet" id="testShot">Send a test shot</button>
       <button class="quiet" id="pairAnotherComputer">Add another computer</button>
       <button class="quiet" id="restart">Restart PiTrac</button>
       <button class="quiet danger" id="shutdown">Shut down PiTrac safely</button>
 
-      <h3>Backup</h3>
+      </section><section><h3>Backup</h3>
       <button class="quiet" id="makeBackup">Save a backup</button>
       <button class="quiet" id="fullBackup">Save a complete recovery backup</button>
       <label class="linkbtn quiet" for="bkFile" style="cursor:pointer">Restore from a file</label>
       <input type="file" id="bkFile" accept=".pitracbackup,.json,application/json" class="hidden">
       <div id="bkPreview"></div>
 
-      <h3>PiTrac's software</h3>
-      <button class="quiet" id="checkPiUpdate">Check desktop and PiTrac for updates</button>
-      <div id="piUpdate"></div>
-
-      <h3>What PiTrac sent</h3>
-      <button class="quiet" id="showRaw">Show the last shots as received</button>
-      <div id="rawShots"></div>
-
-      <h3>This computer</h3>
+      </section><section><h3>This computer</h3>
       <button class="quiet danger" id="forget">Unpair this computer</button>
       <button class="quiet" id="setupAgain">Run setup again</button>
       <button class="quiet" id="quit">Stop Easy-Connect</button>
 
-      <h3>Details</h3>
-      <dl class="kv" id="kv"></dl>
+      </section>
       <div id="note"></div>
     </div>
   </details>
 </main>
 </div></div>
 
-<div class="pane" id="pane-range">
-  <div class="rangewrap">
-    <canvas id="rangeCanvas" tabindex="0"
-      aria-label="Practice range. Shots are drawn as they are measured."></canvas>
-    <div class="rangefallback hidden" id="rangeFallback"></div>
-
-    <div class="rangehud" id="rangeHud">
-      <div class="hudrow"><span class="hudlabel">Carry</span><span class="hudbig" id="hudCarry">--</span><span class="hudunit">yd</span></div>
-      <div class="hudrow"><span class="hudlabel">Total</span><span class="hudval" id="hudTotal">--</span></div>
-      <div class="hudrow"><span class="hudlabel">Apex</span><span class="hudval" id="hudApex">--</span></div>
-      <div class="hudrow"><span class="hudlabel">Offline</span><span class="hudval" id="hudOffline">--</span></div>
-      <div class="hudclub" id="hudClub"></div>
-    </div>
-
-    <div class="rangebar">
-      <div class="views">
-        <button class="viewbtn" id="viewToggle" aria-expanded="false"
-          aria-haspopup="true" aria-controls="viewMenu">Change view</button>
-        <div class="viewmenu hidden" id="viewMenu" role="menu" aria-label="Camera">
-          <button class="viewbtn on" data-view="down" role="menuitem">Down the line</button>
-          <button class="viewbtn" data-view="behind" role="menuitem">Behind</button>
-          <button class="viewbtn" data-view="top" role="menuitem">Top down</button>
-        </div>
-      </div>
-      <div class="rangeright">
-        <span class="rangecount" id="rangeCount"></span>
-        <button class="viewbtn" id="rangeDemo">Demo shot</button>
-        <button class="viewbtn" id="rangeClear">Clear</button>
-      </div>
-    </div>
-  </div>
-
-  <div class="rangeclubs" id="rangeClubs"></div>
-</div>
+<!--__RANGE_MARKUP__-->
 
 <div class="pane" id="pane-simulator"><div class="shots">
-  <h3 class="sech">Which simulator</h3>
-  <div class="row2">
+  <h1>Play mode</h1>
+  <div class="row2 three">
+    <button class="quiet" data-sim="local">Local Range</button>
+    <button class="quiet" data-sim="ogs">OpenGolfSim</button>
     <button class="quiet" data-sim="gspro">GSPro</button>
-    <button class="quiet" data-sim="e6">E6 Connect</button>
   </div>
+  <div class="why" id="simNote"></div>
 
-  <h3 class="sech">Connection</h3>
+  <h3 class="sech" id="simSection">Connection</h3>
   <div class="status">
     <div class="dot" id="simDot"></div>
     <div style="flex:1">
@@ -438,7 +474,7 @@ PAGE = r"""<!doctype html>
 
   <div class="simsteps" id="simSteps"></div>
 
-  <div class="row2">
+  <div class="row2" id="simButtons">
     <button class="quiet" id="simCheck">Check again</button>
     <button class="quiet" id="simTest">Send a test shot</button>
   </div>
@@ -447,6 +483,7 @@ PAGE = r"""<!doctype html>
 </div></div>
 
 <div class="pane" id="pane-shots"><div class="shots">
+  <h1>Shot history</h1>
   <div class="clubrow">
     <label class="clublabel" for="club">Club</label>
     <select id="club"></select>
@@ -462,12 +499,48 @@ PAGE = r"""<!doctype html>
   <h3 class="sech">Shot images</h3>
   <div id="images" class="empty">PiTrac saves an image of each shot it measures.</div>
 
-  <h3 class="sech">Cameras</h3>
-  <div id="cameras" class="empty">Checking…</div>
+
 
   <div class="shotactions">
     <button class="quiet" id="clearShots">Clear shot history</button>
   </div>
+</div></div>
+
+<div class="pane" id="pane-cameras"><div class="shots">
+  <h1>Cameras</h1>
+  <div class="row2">
+    <button class="quiet" data-cam="1">Camera 1</button>
+    <button class="quiet" data-cam="2">Camera 2</button>
+  </div>
+  <div class="why">See what each camera sees, at the exposure PiTrac measures with. PiTrac
+    cannot measure shots while a camera is open here; it gets the camera back as soon as
+    you leave this tab.</div>
+  <div class="cammeters">
+    <div><span>Sharpness · centre of the picture</span><b id="camSharp">–</b>
+      <div class="cambar"><em id="camSharpBar" style="width:0"></em><s id="camSharpBest" style="left:0;display:none"></s></div></div>
+    <div><span>Brightness</span><b id="camBright">–</b></div>
+    <div><span>Pictures a second</span><b id="camFps">–</b></div>
+  </div>
+  <div class="why" id="camAdvice"></div>
+  <div class="camview"><canvas id="camCanvas" width="1456" height="1088"></canvas>
+    <div class="camhint" id="camHint">Choose a camera.</div></div>
+  <div class="shotactions"><button class="quiet" id="camResetBest">Start focusing again</button></div>
+
+  <h3 class="sech">Calibration</h3>
+  <div class="why">PiTrac needs these once, in this order, and again only when the hardware
+    changes. PiTrac does the measuring; this runs its steps and says what they found.</div>
+  <div id="calMeasuring"></div>
+  <div id="calSteps" class="empty">Checking PiTrac…</div>
+
+  <h3 class="sech">Focusing a camera</h3>
+  <ol class="simsteps">
+    <li>Put something with fine detail, like printed text, where the ball will sit.</li>
+    <li>Turn the lens slowly. Sharpness rises as the picture comes into focus, and the white mark
+      keeps the best it has reached.</li>
+    <li>Turn just past the best, then back to it. Tighten the lens's locking ring if it has one.</li>
+    <li>Focus camera 2 before fitting its infrared filter. With the filter on, it sees only the
+      strobe's light.</li>
+  </ol>
 </div></div>
 
 <div class="pane frame" id="pane-pitrac">
@@ -480,10 +553,24 @@ PAGE = r"""<!doctype html>
   <iframe id="setupFrame" title="PiTrac setup"></iframe>
 </div>
 
+<dialog id="devConsole" aria-labelledby="consoleTitle">
+  <div class="dialoghead"><h2 id="consoleTitle">Developer console</h2>
+    <button class="quiet" id="closeConsole" autofocus>Close</button></div>
+  <h3 class="sech">Connection</h3><dl class="kv" id="kv"></dl>
+  <h3 class="sech">Recent events</h3><pre class="raw" id="eventLog">No events yet.</pre>
+  <h3 class="sech">Cameras</h3>
+  <div id="cameras" class="empty">Checking…</div>
+      <h3>What PiTrac sent</h3>
+      <button class="quiet" id="showRaw">Show the last shots as received</button>
+      <div id="rawShots"></div>
+
+</dialog>
+
 <script>
 "use strict";
 const $=id=>document.getElementById(id);
 let status=null, busy=false;
+let refreshSequence=0, statusReads=0;
 //: Discovery is a real network broadcast, not a cheap lookup. These stop the
 //: 3-second status-poll render loop from launching a fresh search on every
 //: single render while unlinked, which is what made a few minutes of sitting
@@ -510,11 +597,21 @@ function apiOptions(body){
   return options;
 }
 
-async function api(path, body){
+async function api(path, body, headers){
   const options=apiOptions(body);
+  Object.assign(options.headers, headers);
   const response=await fetch(path, options);
   const data=await response.json().catch(()=>({}));
-  if(!response.ok){const e=new Error((data.error&&data.error.failed)||"That did not work");e.info=data.error;throw e;}
+  if(!response.ok){
+    const info=data.error || {};
+    if(response.status>=500){
+      info.detail=info.detail || info.failed;
+      info.failed="Easy-Connect couldn’t complete that request.";
+    }
+    const error=new Error(info.failed || "That did not work");
+    error.info=info;
+    throw error;
+  }
   return data;
 }
 
@@ -554,6 +651,7 @@ function showError(error, deviceId, source){
   // explanation of why it appeared.
   if(!error){ if(!asking()){ $("err").innerHTML=""; $("err").dataset.from=""; } return; }
   const info=error.info||{};
+  logDiagnostic(source || "Action", [info.code, info.failed || error.message, info.detail].filter(Boolean).join(" · "));
   // A saved pairing that can never succeed again (the enclosure was reset or
   // replaced) needs its own way out, distinct from every other recovery
   // flow: removing it is a local, no-confirmation-from-the-Pi action, so it
@@ -561,7 +659,6 @@ function showError(error, deviceId, source){
   const stale=deviceId && info.code && STALE_PI_CODES.has(info.code);
   $("err").innerHTML=`<div class="err"><h2>${esc(info.failed||error.message)}</h2>
     ${info.nextStep?`<p>${esc(info.nextStep)}</p>`:""}
-    ${info.code?`<div class="code">${esc(info.code)}</div>`:""}
     ${stale?'<button class="quiet danger" id="removeStalePairing">Remove old pairing from this computer</button>':""}</div>`;
   $("err").dataset.from = source || "action";
   if(stale){
@@ -574,11 +671,22 @@ function showError(error, deviceId, source){
   }
 }
 
+let noteTimer=null, wasLinked=false;
+function clearNote(after){
+  clearTimeout(noteTimer);
+  if(after) noteTimer=setTimeout(()=>{ $("note").innerHTML=""; }, after);
+  else $("note").innerHTML="";
+}
+
 async function run(button, work){
   if(busy) return; busy=true;
   const label=button?button.textContent:null;
   if(button){button.disabled=true;button.textContent="Working…";}
   showError(null);
+  // A note says what the last action did. It used to stay until another
+  // action happened to write one, so "accepting one more computer for five
+  // minutes" was still there an hour later.
+  clearNote();
   try{ await work(); }
   catch(error){ showError(error); }
   finally{ busy=false; if(button){button.disabled=false;button.textContent=label;} await refresh(); }
@@ -592,22 +700,50 @@ async function run(button, work){
 // of the way and the whole app is theirs.
 const WIZARD=[
   {key:"find",  label:"Connect"},
-  {key:"sim",   label:"Simulator"},
-  {key:"open",  label:"Open it"},
-  {key:"test",  label:"Test shot"},
+  {key:"wifi",  label:"Wi-Fi", wifi:true},
+  {key:"sim",   label:"Play mode"},
+  {key:"open",  label:"Open it",   outside:true},
+  {key:"test",  label:"Test shot", outside:true},
   {key:"done",  label:"Ready"},
 ];
+//: The Local Range has nothing to open and nothing to prove.
+function wizardSteps(data){
+  return WIZARD.filter(step=>(!step.outside || !isLocal(data)) && (!step.wifi || WIFI.seen));
+}
+function isLocal(data){ return data.simulator==="local"; }
+
+//: The same thing in a sentence, for where there is only room for one.
+function howToOpen(data){
+  return data.simulator==="ogs"
+    ? "In OpenGolfSim, choose Developer API as the launch monitor, then go to its range or start a round."
+    : "In GSPro, open the Open Connect screen so it is waiting for a device. "+modeNote(data,"gspro");
+}
+
+//: Why a play mode cannot be used on this computer, if it cannot.
+function modeNote(data, value){
+  const mode=(data.playModes||[]).find(m=>m.value===value);
+  return (mode && mode.note) || "";
+}
+//: On, and well, and not somewhere this computer can reach it. Saying only that
+//: it could not be found sent people looking for a fault that was not there.
+function ownWifiView(data, step){
+  const name="PiTrac-"+data.activeDeviceId;
+  return {step:step, dot:"bad", head:"PiTrac is not on your Wi-Fi",
+    sub:"It is switched on, but using its own Wi-Fi, "+name+".",
+    why:"Open the Wi-Fi menu on this computer and join "+name+", using the password on the owner card. "+
+      "Then come back here: Easy-Connect connects by itself and asks which Wi-Fi to use.",
+    actions:[{label:"Search again", id:"find", primary:true}], find:true};
+}
+
 let wizard={started:false, simPicked:false, reachedEnclosure:false};
 
 const CANNOT_FIND=`<ol>
   <li>Check the Raspberry Pi has power and its light is on.</li>
   <li>Give it two minutes after switching on. It is slower than a phone.</li>
-  <li>If it has never been on your Wi-Fi, it makes its own network to be set up
-      through. On a phone or laptop, join the Wi-Fi network called
-      <code>PiTrac-</code> followed by eight characters, using the password on
-      the card that came with it, then open <code>http://10.42.0.1</code> and
-      follow the three steps there.</li>
-  <li>Come back here and press Search again.</li>
+  <li>If this is its first time, it is somewhere new, or it cannot get onto your Wi-Fi,
+      it makes a Wi-Fi network of its own. Open the Wi-Fi menu on this computer and join the one called
+      <strong id="setupName">PiTrac-</strong>, using the password on the owner card.</li>
+  <li>Come back here. It connects by itself, and asks which Wi-Fi to use.</li>
 </ol>`;
 
 function wizardView(data){
@@ -615,12 +751,15 @@ function wizardView(data){
   const sim=data.simulatorStatus||{};
   const steps={}; (data.chain||[]).forEach(s=>steps[s.key]=s);
 
-  if(!wizard.started) return {step:null,
-    dot:"", head:"Let's get you playing", sub:"",
-    why:"Three short steps: connect to your PiTrac, tell it which simulator "+
-        "you use, and hit one test shot to prove it works.",
-    actions:[{label:"Get started", id:"wizStart", primary:true}]};
+  if(!wizard.started && !data.pairedEnclosures.length) return {step:null,
+    dot:"", head:"Connect your PiTrac", sub:"",
+    why:"Power on your launch monitor to pair it with this computer.",
+    actions:[{label:"Find my PiTrac", id:"wizStart", primary:true}]};
 
+  const network=wifiView(data);
+  if(network) return network;
+
+  if(!linked && data.onSetupWifi) return ownWifiView(data, "find");
   if(!linked) return {step:"find",
     dot:"busy", head:"Find your PiTrac", sub:"",
     why:"It needs to be powered on and on this same Wi-Fi.",
@@ -630,22 +769,32 @@ function wizardView(data){
   const name=(data.link.device&&data.link.device.displayName)||"PiTrac";
 
   if(steps.pitrac && !steps.pitrac.ok) return {step:"find",
-    dot:"bad", head:"PiTrac needs attention", sub:esc(steps.pitrac.detail),
-    why:"Connected, but the launch monitor cannot measure a shot yet. This is "+
-        "usually the cameras. Fix it on PiTrac's own page, then come back.",
+    dot:"bad", head:"PiTrac needs attention", sub:steps.pitrac.detail,
+    why:steps.pitrac.next || "Connected, but the launch monitor cannot measure a shot yet.",
     actions:[{label:"Open the PiTrac setup page", id:"setup", primary:true}]};
 
   if(!wizard.simPicked) return {step:"sim",
-    dot:"", head:"Which simulator do you use?", sub:name,
-    why:"You can change this later.",
-    actions:[{label:"GSPro", id:"wizSimGspro", primary:data.simulator==="gspro"},
-             {label:"E6 Connect", id:"wizSimE6", primary:data.simulator==="e6"}]};
+    dot:"", head:"How do you want to play?", sub:name,
+    why:"Local Range works on its own, with nothing else to buy or open. "+
+        "OpenGolfSim is a free simulator with courses, installed separately. "+
+        (modeNote(data,"gspro") || "GSPro needs its own license.")+
+        " You can change this later.",
+    actions:[{label:"Local Range", id:"wizLocal", primary:true},
+             {label:"OpenGolfSim", id:"wizOgs", primary:false},
+             {label:"GSPro", id:"wizGspro", primary:false}]};
+
+  if(isLocal(data)) return sim.ready ? {step:"done",
+    dot:"good", head:"You're ready to play", sub:"Local Range · "+name,
+    why:"Hit a ball and it appears on the range. You will not see these steps "+
+        "again — next time you open this it goes straight to playing.",
+    actions:[{label:"Go to the range", id:"wizRange", primary:true}]}
+  : {step:"sim", dot:"bad", head:"Shots cannot be saved", sub:name, why:"Check the available storage on this computer and try again.",
+    actions:[{label:"Check again", id:"check", primary:true},
+             {label:"Finish later", id:"wizFinish", primary:false}]};
 
   if(!sim.connected) return {step:"open",
-    dot:"bad", head:"Open "+esc(data.simulatorLabel), sub:name,
-    why:data.simulator==="gspro"
-      ? "In GSPro, open the Open Connect screen so it is waiting for a device."
-      : "In E6 Connect, start a session and step onto the tee.",
+    dot:"bad", head:"Open "+data.simulatorLabel, sub:name,
+    why:howToOpen(data),
     // Finish later, because these last steps need a simulator running and
     // the rest of the app does not. Without it, anyone who opened this
     // before starting GSPro was held here.
@@ -654,17 +803,182 @@ function wizardView(data){
              {label:"Finish later", id:"wizFinish", primary:false}]};
 
   if(!sim.ready) return {step:"test",
-    dot:"busy", head:"One test shot", sub:esc(data.simulatorLabel)+" · "+name,
-    why:"This proves the whole path from the launch monitor to your simulator. "+
-        "It is a real shot, so close any open round first.",
+    dot:"busy", head:"One shot to make sure", sub:data.simulatorLabel+" · "+name,
+    why:"Hit a ball, or send a test shot from here. Either is a real shot to "+
+        data.simulatorLabel+", so close any open round first.",
     actions:[{label:"Send a test shot", id:"test", primary:true},
              {label:"Finish later", id:"wizFinish", primary:false}]};
 
   return {step:"done",
-    dot:"good", head:"You're ready to play", sub:esc(data.simulatorLabel)+" · "+name,
+    dot:"good", head:"You're ready to play", sub:data.simulatorLabel+" · "+name,
     why:"That's setup done. You will not see these steps again — next time you "+
         "open this it goes straight to playing.",
     actions:[{label:"Finish", id:"wizFinish", primary:true}]};
+}
+
+// --- PiTrac's Wi-Fi --------------------------------------------------------
+//
+// Asked here rather than on a page the enclosure serves. The only thing this
+// app cannot do is put the computer itself on another network, so that is the
+// only thing it ever asks somebody to go and do.
+
+const WIFI={stage:null, networks:null, scanning:false, chosen:null, ssid:"", until:0,
+            error:null, open:false, seen:false, dropped:false, dismissed:""};
+const COUNTRIES=__COUNTRIES_JSON__;
+
+function networkOf(data){ return (data.enclosure && data.enclosure.network) || {}; }
+function onSetupSignal(data){
+  const net=networkOf(data);
+  return !!(net.connection && net.connection.isHotspot);
+}
+function closeWifi(){
+  Object.assign(WIFI,{stage:null, networks:null, chosen:null, error:null, open:false});
+}
+
+function wifiView(data){
+  const linked=!!(data.link && data.link.connected);
+  const net=networkOf(data), setup=onSetupSignal(data);
+  const name=(data.link && data.link.device && data.link.device.displayName)||"PiTrac";
+
+  if(WIFI.stage==="joining") return {step:"wifi", wifi:"joining", dot:"busy",
+    head:"Joining "+WIFI.ssid, sub:name, why:"This can take a minute.", actions:[]};
+
+  if(WIFI.stage==="wait"){
+    const left=Math.max(0, Math.round((WIFI.until-Date.now())/1000));
+    if(!linked){ WIFI.dropped=true; WIFI.backAt=0; }
+    else if(WIFI.dropped && !WIFI.backAt) WIFI.backAt=Date.now();
+    // Until the connection has gone and come back, what is known about where
+    // PiTrac is was true before it moved. Its first report takes a moment.
+    const since=WIFI.dropped ? linked && Date.now()-WIFI.backAt>6000 : left<110;
+    const elsewhere=setup || (net.connection && net.connection.ssid!==WIFI.ssid && !net.awaitingConfirmation);
+    if(linked && !setup && net.connection && net.connection.ssid===WIFI.ssid && !net.awaitingConfirmation){ closeWifi(); }
+    else if(linked && elsewhere && since){
+      // It is back where it was, which only happens when it did not work.
+      WIFI.error=net.lastError||{failed:name+" could not be reached on "+WIFI.ssid+"."};
+      WIFI.stage=null; WIFI.networks=null; WIFI.chosen=null;
+    }else if(left===0 && !linked && WIFI.until && Date.now()-WIFI.until>45000){
+      WIFI.error={failed:name+" was not reached on "+WIFI.ssid+".",
+        nextStep:"Join "+(net.setupSsid||"its own Wi-Fi")+" from this computer's Wi-Fi menu and try again."};
+      closeWifiKeeping();
+    }else return {step:"wifi", wifi:"wait", left:left, dot:"busy", find:!linked,
+      head:"Put this computer on "+WIFI.ssid, sub:name,
+      why:"Choose "+WIFI.ssid+" in this computer's Wi-Fi menu. Easy-Connect will reconnect automatically.",
+      actions:[{label:"Search again", id:"find", primary:true}]};
+  }
+
+  if(!linked || !(WIFI.open || (setup && !net.directMode))) return null;
+  if(setup) WIFI.seen=true;
+  // Whatever went wrong may have taken the connection with it, so this is the
+  // first chance to say what it was.
+  if(setup && net.lastError && !WIFI.error && !WIFI.stage && WIFI.dismissed!==JSON.stringify(net.lastError))
+    WIFI.error=net.lastError;
+  const back=WIFI.open && !setup;
+
+  if(!net.country) return {step:"wifi", wifi:"country", dot:"", head:"Which country are you in?",
+    sub:name, why:"Wi-Fi radios follow different rules in different countries.",
+    actions:[{label:"Continue", id:"wifiCountry", primary:true}]};
+
+  if(WIFI.stage==="password"){
+    const c=WIFI.chosen;
+    return {step:"wifi", wifi:"password", dot:"",
+      head:c.hidden ? "Type your network" : "Password for "+c.ssid, sub:name, why:"",
+      actions:[{label:"Connect", id:"wifiJoin", primary:true}, {label:"Back", id:"wifiBack"}]};
+  }
+  if(WIFI.networks===null && !WIFI.scanning) scanWifi();
+  return {step:"wifi", wifi:"list", dot:WIFI.error?"bad":"", head:"Choose PiTrac's Wi-Fi", sub:name,
+    why:"Pick the network this computer uses at home.",
+    actions:[{label:"Search again", id:"wifiScan"}, {label:"Type a network name", id:"wifiHidden"},
+      back ? {label:"Cancel", id:"wifiClose"} : {label:"Play without a router", id:"wifiDirect"}]};
+}
+function closeWifiKeeping(){ WIFI.stage=null; WIFI.networks=null; WIFI.chosen=null; WIFI.until=0; }
+
+async function scanWifi(){
+  WIFI.scanning=true;
+  try{
+    const data=await api("/api/enclosure",{command:"scanNetworks"});
+    WIFI.networks=data.networks||[];
+  }catch(error){
+    WIFI.networks=[]; WIFI.error=error.info||{failed:error.message};
+  }finally{ WIFI.scanning=false; }
+  if(status) render(status);
+}
+
+function wifiRow(n){
+  return `<button class="device" data-ssid="${esc(n.ssid)}" ${n.supported?"":"disabled"}>
+    <span><strong>${esc(n.ssid)}</strong><small>${esc(n.inUse?"Connected now":
+      !n.supported?"Not supported":n.known?"Saved":n.needsPassword?"Password needed":"Open")}</small></span>
+    <span class="bars" aria-label="${esc(n.bars+" of 4")}">${[1,2,3,4].map(b=>
+      `<i class="${b<=n.bars?"on":""}" style="height:${b*3.5}px"></i>`).join("")}</span></button>`;
+}
+
+function renderWifi(view){
+  const host=$("wifiBox"), kind=view && view.wifi;
+  host.classList.toggle("hidden", !kind);
+  if(!kind){ host.dataset.sig=""; host.innerHTML=""; return; }
+  let html="";
+  if(WIFI.error && kind==="list") html+=`<div class="err"><h2>${esc(WIFI.error.failed||"That did not work")}</h2>
+    <p>${esc(WIFI.error.nextStep||"")}</p></div>`;
+  if(kind==="country"){
+    const mine=((navigator.language||"").split("-")[1]||"US").toUpperCase();
+    html+='<select class="wififield" id="wifiCountryPick" aria-label="Country">'+COUNTRIES.map(c=>
+      `<option value="${esc(c[0])}"${c[0]===mine?" selected":""}>${esc(c[1])}</option>`).join("")+"</select>";
+  }else if(kind==="password"){
+    const c=WIFI.chosen;
+    html+=(c.hidden?'<label for="wifiName">Network name</label><input class="wififield" type="text" id="wifiName" autocapitalize="none" autocorrect="off" spellcheck="false">':"")+
+      '<label for="wifiPassword">Password</label><input class="wififield" type="password" id="wifiPassword" autocapitalize="none" autocorrect="off" spellcheck="false">'+
+      '<label class="wifishow"><input type="checkbox" id="wifiShow"> Show password</label>'+
+      '<div class="clubnote">It goes to PiTrac over the encrypted link and is kept only there.</div>';
+  }else if(kind==="list"){
+    const list=WIFI.networks;
+    html+=list===null ? '<div class="empty">Looking for networks…</div>'
+      : !list.length ? '<div class="empty">No networks were found. Move PiTrac closer to your router, or type the name.</div>'
+      : '<div class="wifilist">'+list.slice().sort((a,b)=>(b.inUse-a.inUse)||(b.known-a.known)).map(wifiRow).join("")+"</div>";
+  }else if(kind==="wait"){
+    html+=`<div class="wificount">${esc(Math.floor(view.left/60)+":"+String(view.left%60).padStart(2,"0"))}</div>`;
+  }
+  if(!changed(host, html)) return;
+  host.innerHTML=html;
+  const first=$("wifiName")||$("wifiPassword");
+  if(first) first.focus();
+  const show=$("wifiShow");
+  if(show) show.addEventListener("change",()=>{ $("wifiPassword").type=show.checked?"text":"password"; });
+  if($("wifiPassword")) $("wifiPassword").addEventListener("keydown",e=>{ if(e.key==="Enter") doAction("wifiJoin"); });
+  host.querySelectorAll("[data-ssid]").forEach(button=>button.addEventListener("click",()=>{
+    const picked=WIFI.networks.find(n=>n.ssid===button.dataset.ssid);
+    WIFI.error=null;
+    WIFI.dismissed=JSON.stringify(networkOf(status).lastError||null);
+    // Saved, so it needs nothing typed. Open, so there is nothing to type.
+    if(picked.known || !picked.needsPassword) return joinWifi(picked.ssid, "", false);
+    WIFI.chosen={ssid:picked.ssid, hidden:false}; WIFI.stage="password"; render(status);
+  }));
+}
+
+async function joinWifi(ssid, password, hidden){
+  const before=!!(status.link && status.link.connected);
+  Object.assign(WIFI,{stage:"joining", ssid:ssid, error:null});
+  render(status);
+  const waiting=()=>Object.assign(WIFI,{stage:"wait", dropped:false, backAt:0, until:Date.now()+150000});
+  try{
+    const result=await api("/api/enclosure",{command:"joinNetwork",
+      arguments:{ssid:ssid, password:password, hidden:hidden}});
+    if(result.ok) waiting();
+    else{
+      WIFI.error=Object.assign({failed:result.message}, result.error||{});
+      const retype=!hidden && (result.error||{}).code===__WRONG_PASSWORD_CODE_JSON__;
+      WIFI.stage=retype ? "password" : null;
+      WIFI.chosen=retype ? {ssid:ssid, hidden:false} : null;
+      WIFI.networks=null;
+      if(retype) showError({message:WIFI.error.failed,
+        info:{failed:WIFI.error.failed, nextStep:"Check it and try again. Watch for capital letters."}});
+    }
+  }catch(error){
+    // Moving takes PiTrac off the Wi-Fi this answer would have come over, so
+    // silence here is what success looks like. Being told no is not.
+    const said=error.info && error.info.code && !/^PT-LINK/.test(error.info.code);
+    if(before && !said) waiting();
+    else Object.assign(WIFI,{stage:null, networks:null, error:error.info||{failed:error.message}});
+  }
+  render(status);
 }
 
 //: The places the app can take you, and what each is doing right now. The
@@ -673,25 +987,14 @@ function wizardView(data){
 //: leading somewhere empty.
 function boardCards(data){
   const linked=!!(data.link && data.link.connected);
-  const shots=((data.shotLog&&data.shotLog.shots)||[]).length;
-  const sim=data.simulatorStatus||{};
+  const shots=(data.shotLog&&data.shotLog.total)||0;
   return [
-    {pane:"simulator", title:"GSPro / E6 Connect",
-     detail:sim.ready ? "Ready to play through " + esc(data.simulatorLabel || "your simulator")
-            : sim.connected ? "Connected. One test shot proves the rest."
-            : "Connect " + esc(data.simulatorLabel || "your simulator") + " on this computer."},
-    {pane:"range", title:"Practice range",
-     detail:"Ball flight, distances and shot patterns. No simulator needed."},
-    {pane:"shots", title:"Shot history",
-     detail:shots ? shots+(shots===1?" shot recorded":" shots recorded")
-                  : "Every shot, with the club it was hit with."},
-    {pane:"pitrac", title:"PiTrac dashboard", needsLink:true,
-     detail:linked ? (sim.connected ? "Connected to "+esc(data.simulatorLabel)
-                                    : "Cameras, calibration and shot images.")
-                   : "Connect to PiTrac to open this."},
-    {pane:"setup", title:"Enclosure setup", needsLink:true,
-     detail:linked ? "Wi-Fi, backups, updates and ownership."
-                   : "Connect to PiTrac to open this."},
+    {pane:"range", title:"Practice range", detail:"Aim at a target and track your ball flight."},
+    {pane:"shots", title:"Shot history", detail:shots ? shots+(shots===1?" shot recorded":" shots recorded") : "Distances and dispersion by club."},
+    {pane:"simulator", title:"Play mode", detail:isLocal(data) ? "Local Range" : data.simulatorLabel || "Choose a simulator"},
+    {pane:"cameras", title:"Cameras", needsLink:true, detail:linked ? "See what each camera sees, and focus them." : "Connect to PiTrac to look through its cameras."},
+    {pane:"setup", title:"Wi-Fi & setup", needsLink:true, detail:linked ? "Manage the enclosure and its network." : "Connect to PiTrac to open settings."},
+    {pane:"pitrac", title:"Launch monitor", needsLink:true, detail:linked ? "Camera alignment and calibration." : "Connect to PiTrac to open the dashboard."},
   ].map(card=>Object.assign(card, {disabled: !!card.needsLink && !linked}));
 }
 
@@ -701,8 +1004,8 @@ function boardCards(data){
 const SIM_WHERE = {
   gspro: {port: 921, screen: "Open Connect",
           how: "In GSPro, open the <strong>Open Connect</strong> screen so it is waiting for a device."},
-  e6:    {port: 2483, screen: "a session",
-          how: "In E6 Connect, <strong>start a session</strong> and step onto the tee."},
+  ogs:   {port: 3111, screen: "Developer API",
+          how: "In OpenGolfSim, choose <strong>Developer API</strong> as the launch monitor, then go to its range or start a round."},
 };
 
 //: Deliberately not a wizard. Nothing here is ordered or gated: the steps are
@@ -711,41 +1014,54 @@ const SIM_WHERE = {
 //: between this computer and the simulator on it and needs no PiTrac at all.
 function renderSimulator(data){
   const sim = data.simulatorStatus || {};
-  const which = data.simulator === "e6" ? "e6" : "gspro";
-  const where = SIM_WHERE[which];
   const label = data.simulatorLabel || "your simulator";
   const linked = !!(data.link && data.link.connected);
+  const local = isLocal(data);
+
+  $("simNote").textContent = modeNote(data, "gspro");
+  $("simSection").textContent = local ? "Local Range" : "Connection";
+  $("simButtons").classList.toggle("hidden", local);
+  if(local){
+    $("simDot").className = "dot " + (sim.ready ? "good" : "bad");
+    $("simHead").textContent = sim.ready ? "Recording on this computer" : "Shots cannot be saved";
+    $("simWhy").textContent = sim.ready
+      ? "Every measured shot is saved here and drawn on the Range tab. Nothing else has to be open."
+      : "Check the available storage on this computer and try again.";
+    $("simSteps").innerHTML = "";
+    $("simWhere").textContent = linked ? ""
+      : "PiTrac is not connected, so there are no shots to record yet.";
+    return;
+  }
+  const where = SIM_WHERE[data.simulator];
 
   $("simDot").className = "dot " + (sim.ready ? "good" : sim.connected ? "busy" : "bad");
   $("simHead").textContent = sim.ready ? "Ready to play"
-    : sim.connected ? "Connected, not proved yet" : "Not connected";
-  $("simWhy").textContent = sim.message
-    || (sim.ready ? label + " has accepted a shot from PiTrac."
-        : sim.connected ? "Connected to " + label + ". A test shot proves the rest of the path."
+    : sim.connected ? "Waiting for the first shot" : "Not connected";
+  $("simWhy").textContent = (sim.ready ? label + " has accepted a shot from PiTrac."
+        : sim.connected ? "Connected to " + label + ". Hit a ball, or send a test shot, to make sure."
         : label + " is not answering on this computer yet.");
 
   const steps = [
     {done: true, text: "Choose " + esc(label) + " above."},
     {done: !!sim.connected, text: "Open " + esc(label) + " on this computer. " + where.how},
-    {done: !!sim.ready, text: "Send a test shot. This proves the whole path, "
-                             + "from the launch monitor to " + esc(label) + "."},
+    {done: !!sim.ready, text: "Hit a ball. When " + esc(label) + " plays it, everything from the "
+                             + "cameras on is working. A test shot checks only this computer and "
+                             + esc(label) + "."},
   ];
   $("simSteps").innerHTML = "<ol class='simsteps'>" + steps.map(s=>
     `<li class="${s.done?"done":""}">${s.text}</li>`).join("") + "</ol>";
 
-  $("simWhere").innerHTML =
-    "Easy-Connect looks for " + esc(label) + " on <strong>this computer</strong> at "
-    + "<strong>127.0.0.1:" + where.port + "</strong>. "
-    + (linked ? "" : "PiTrac is not connected, so a test shot is not available yet — "
-                     + "but the connection above can still be checked.");
+  $("simWhere").textContent = linked ? "" : "Connect PiTrac to send a test shot.";
   $("simTest").disabled = !linked || !sim.connected;
 }
 
 function renderBoard(data, guiding){
   const board=$("board");
   board.classList.toggle("hidden", guiding);
-  if(guiding){ board.innerHTML=""; return; }
-  board.innerHTML=boardCards(data).map(card=>
+  if(guiding){ board.innerHTML=""; delete board.dataset.sig; return; }
+  const cards=boardCards(data);
+  if(!changed(board, JSON.stringify(cards))) return;
+  board.innerHTML=cards.map(card=>
     `<button data-pane="${esc(card.pane)}"${card.disabled?" disabled":""}>
        <span class="t">${esc(card.title)}</span>
        <span class="d">${esc(card.detail)}</span>
@@ -756,13 +1072,53 @@ function renderWizard(view){
   const showing=!!(view && view.step!==undefined);
   $("wiz").classList.toggle("hidden", !showing || !view.step);
   if(!showing || !view.step) return;
-  const at=WIZARD.findIndex(s=>s.key===view.step);
-  $("wizRail").innerHTML=WIZARD.map((s,i)=>
+  const steps=wizardSteps(status);
+  const at=steps.findIndex(s=>s.key===view.step);
+  $("wizRail").innerHTML=steps.map((s,i)=>
     `<i class="${i===at?"on":(i<at?"done":"")}"></i>`).join("");
-  $("wizStep").textContent="Step "+(at+1)+" of "+WIZARD.length+" · "+WIZARD[at].label;
+  $("wizStep").textContent="Step "+(at+1)+" of "+steps.length+" · "+steps[at].label;
 }
 
 // --- the single line, and the single thing to do about it ----------------
+
+// Two situations come before everything else, because each has exactly one
+// thing to press and the ordinary views would bury it under an error.
+//
+// PiTrac is with another of its computers. Like a remembered Bluetooth device,
+// it talks to one at a time and keeps the others; choosing this one moves it.
+// Nothing moves it on its own, so two computers never fight over it.
+//
+// PiTrac is too old to talk to, and needs reinstalling once.
+const ELSEWHERE_CODES=__ELSEWHERE_CODES_JSON__;
+const VERSION_MISMATCH_CODE=__VERSION_MISMATCH_CODE_JSON__;
+function linkView(data){
+  const old=data.oldEnclosure;
+  // Too old to talk to, and too old to update itself: its updater cannot swap
+  // versions under its own service protections. Saying so beats a button
+  // that can only ever fail.
+  if(old) return {
+    dot:"bad", head:"PiTrac needs a one-time reinstall",
+    sub:"PiTrac is running Easy-Connect "+(old.version||"(an older version)")+
+      ". This app is "+old.targetVersion+", and that version is too old to work with it or to update itself.",
+    why:"Reinstall it once from the Easy-Connect kit, as READ ME FIRST describes. Its Wi-Fi, "+
+      "pairings and calibration are kept, and from then on it updates itself.",
+    // Without this the message outlived the reinstall it asked for: the link
+    // stops on a version it cannot talk to, and nothing looked again.
+    actions:[{label:"Check again", id:"find", primary:true}]};
+  const error=data.link&&data.link.lastError;
+  if(error && ELSEWHERE_CODES.includes(error.code)){
+    const moved=error.code===ELSEWHERE_CODES[1];
+    return {
+      dot:"", head:moved?"PiTrac moved to another computer":"PiTrac is connected to another computer",
+      sub:"PiTrac talks to one computer at a time and remembers the others.",
+      why:"Connect here to move it to this computer. The other computer stays paired and can take it back the same way.",
+      // "Check again" connects without taking PiTrac over, so it finds out
+      // whether the other computer is still there rather than assuming it.
+      actions:[{label:"Connect here", id:"connectHere", primary:true},
+               {label:"Check again", id:"find", primary:false}]};
+  }
+  return null;
+}
 
 function present(data){
   const linked=data.link && data.link.connected;
@@ -774,48 +1130,66 @@ function present(data){
     why:"PiTrac needs to be powered on and on this network.",
     actions:[{label:"Find my PiTrac", id:"find", primary:true}], find:true};
 
+  const network=wifiView(data);
+  if(network) return network;
+
+  if(!linked && data.onSetupWifi) return ownWifiView(data);
   if(!linked) return {
     dot:"busy", head:"Looking for PiTrac", sub:"",
     why:"Check PiTrac has power and is on this network.",
-    actions:[{label:"Search again", id:"find", primary:false}], find:true};
+    actions:[{label:"Search again", id:"find", primary:false}], find:true,
+    help:{title:"I cannot find it", body:CANNOT_FIND}};
 
   const name=(data.link.device&&data.link.device.displayName)||"PiTrac";
 
   if(steps.pitrac && !steps.pitrac.ok) return {
-    dot:"bad", head:"PiTrac needs attention", sub:esc(steps.pitrac.detail),
-    why:"Easy-Connect is connected, but the launch monitor cannot measure a shot yet.",
+    dot:"bad", head:"PiTrac needs attention", sub:steps.pitrac.detail,
+    why:steps.pitrac.next || "Easy-Connect is connected, but the launch monitor cannot measure a shot yet.",
     actions:[{label:"Open the PiTrac setup page", id:"setup", primary:true}]};
 
+  if(isLocal(data)) return sim.ready ? {
+    dot:"good", head:"Ready to play", sub:"Local Range · "+name,
+    why:"", actions:[{label:"Go to the range", id:"range", primary:true}]}
+  : {
+    dot:"bad", head:"Shots cannot be saved", sub:name, why:"Check the available storage on this computer and try again.",
+    actions:[{label:"Check again", id:"check", primary:true}]};
+
   if(!sim.connected) return {
-    dot:"bad", head:"Open "+esc(data.simulatorLabel), sub:name,
-    why:data.simulator==="gspro"
-      ? "In GSPro, open the Open Connect screen so it is waiting for a device."
-      : "In E6 Connect, start a session and step onto the tee.",
+    dot:"bad", head:"Open "+data.simulatorLabel, sub:name,
+    why:howToOpen(data),
     actions:[{label:"Check again", id:"check", primary:true}]};
 
   if(!sim.ready) return {
-    dot:"busy", head:"Almost ready", sub:esc(data.simulatorLabel)+" · "+name,
-    why:"One test shot proves the whole path. It is a real shot, so close any open round first.",
+    dot:"busy", head:"Almost ready", sub:data.simulatorLabel+" · "+name,
+    why:"Hit a ball, or send a test shot from here. Either is a real shot, so close any open round first.",
     actions:[{label:"Send a test shot", id:"test", primary:true}]};
 
   return {
-    dot:"good", head:"Ready to play", sub:esc(data.simulatorLabel)+" · "+name,
+    dot:"good", head:"Ready to play", sub:data.simulatorLabel+" · "+name,
     why:"", actions:[{label:"View shot data", id:"dash", primary:false}]};
 }
 
 function render(data){
+  document.body.classList.remove("starting");
   status=data;
   const guiding=!data.setupComplete;
-  const view=guiding ? wizardView(data) : present(data);
-  renderWizard(guiding?view:null);
+  const special=linkView(data);
+  const view=special || (guiding ? wizardView(data) : present(data));
+  renderWizard(guiding && !special ? view : null);
 
   // The link client can stop retrying on its own (a device-id mismatch, a
   // revoked pairing) with nothing else ever telling the user why — no
   // synchronous API call failed, so nothing else would have shown this.
   // Surface it here, from status, rather than only from a caught exception.
-  const linkError=data.link&&data.link.lastError;
-  if(linkError&&!busy&&!asking()){
+  // What linkView already explains, with its button, is not also an error.
+  const explained=special && data.link && data.link.lastError &&
+    (ELSEWHERE_CODES.includes(data.link.lastError.code) || data.link.lastError.code===VERSION_MISMATCH_CODE);
+  const linkError=!explained && data.link && data.link.lastError;
+  if(linkError&&!busy&&!asking()&&!WIFI.stage){
     showError({info:linkError}, data.link.lastErrorDeviceId||data.activeDeviceId, "link");
+  }else if(WIFI.stage&&$("err").dataset.from==="link"){
+    // Losing the link is what changing networks looks like from here.
+    showError(null);
   }else if(!linkError&&!busy&&!asking()&&$("err").dataset.from==="link"){
     // The connection this message described has since succeeded, or the
     // attempt that failed is no longer the last word. Taking it down here is
@@ -823,6 +1197,17 @@ function render(data){
     // is what removes them.
     showError(null);
   }
+  // Connected is proof PiTrac was found. A "No PiTrac was found" left by a
+  // search that ran while it was away -- restarting into an update, say --
+  // was only ever cleared by a later search, and none runs once connected, so
+  // it sat under "PiTrac EYEZ · connected now" for good.
+  if(data.link && data.link.connected && !busy && !asking() && $("err").dataset.from==="search")
+    showError(null);
+  // Nor is it "not found" once it is known to be on its own Wi-Fi.
+  if(data.onSetupWifi && !busy && !asking() && $("err").dataset.from==="search") showError(null);
+  const pairingHost=guiding || !(data.link && data.link.connected) ? $("askBox").parentElement : $("adv").querySelector(".advbody");
+  if($("knownPis").parentElement!==pairingHost) pairingHost.appendChild($("knownPis"));
+  if(!data.link || !data.link.connected) cameraDevice=null;
   renderKnownPis(data);
 
   const help=view.help;
@@ -831,18 +1216,25 @@ function render(data){
 
   $("dot").className="dot "+view.dot;
   $("head").textContent=view.head;
-  $("sub").innerHTML=view.sub||"";
+  $("sub").textContent=view.sub||"";
   $("why").textContent=view.why||"";
 
+  renderWifi(view);
+  const actionHost=view.wifi ? $("wifiActions") : $("playHero");
+  if($("do").parentElement!==actionHost) actionHost.appendChild($("do"));
+  const setupName=$("setupName");
+  if(setupName && data.activeDeviceId) setupName.textContent="PiTrac-"+data.activeDeviceId;
   if(!busy){
-    $("do").innerHTML="";
-    view.actions.forEach(action=>{
-      const button=document.createElement("button");
-      button.className=action.primary?"primary":"quiet";
-      button.textContent=action.label;
-      button.addEventListener("click",()=>doAction(action.id,button));
-      $("do").appendChild(button);
-    });
+    if(changed($("do"), JSON.stringify(view.actions))){
+      $("do").innerHTML="";
+      view.actions.forEach(action=>{
+        const button=document.createElement("button");
+        button.className=action.primary?"primary":"quiet";
+        button.textContent=action.label;
+        button.addEventListener("click",()=>doAction(action.id,button));
+        $("do").appendChild(button);
+      });
+    }
     if(view.find){
       // Rendering must stay free of state-changing side effects: only start
       // a fresh broadcast when nothing recent is cached and none is already
@@ -853,13 +1245,18 @@ function render(data){
   }
 
   renderUpdate(data.update);
-  renderShots(data.shotLog);
-  renderImages(data.enclosure);
-  // Nothing else is offered while the wizard is running. Somewhere to wander
-  // off to is the thing that makes a first run confusing.
-  $("adv").classList.toggle("hidden", guiding || !data.pairedEnclosures.length);
+  if(pane==="shots"){ renderShots(data.shotLog); renderImages(data.enclosure); }
+  // During setup only once PiTrac is connected. It used to be hidden for all of
+  // it, and setup lasts until the cameras are calibrated: days with no way to
+  // shut PiTrac down safely, so people pulled the plug.
+  $("adv").classList.toggle("hidden", !data.pairedEnclosures.length ||
+    (guiding && !(data.link && data.link.connected)));
   // The other tabs only mean anything once there is an enclosure to show.
   const linkedNow=!!(data.link && data.link.connected);
+  // A note about the enclosure (shutting down, restarted) belongs to before
+  // it went away. When the link comes back, it is out of date.
+  if(linkedNow && !wasLinked) clearNote();
+  wasLinked=linkedNow;
   // Once setup is done the tabs stay, whether or not PiTrac is connected now.
   // Hiding them on a dropped link strands whoever was reading their numbers.
   // The guide used to hide the tabs for the whole of setup, so that a first
@@ -885,6 +1282,7 @@ function render(data){
   document.body.classList.toggle("guiding", guiding);
   renderBoard(data, guiding);
   renderSimulator(data);
+  $("testShot").classList.toggle("hidden", isLocal(data));
   // A demo shot exists so the range can be seen before there is a
   // launch monitor to fill it. Once the enclosure reports it can
   // measure -- cameras attached, calibration present, its program
@@ -892,6 +1290,7 @@ function render(data){
   // put a shot in the history that nobody hit.
   const measuring=(data.chain||[]).find(s=>s.key==="pitrac");
   $("rangeDemo").classList.toggle("hidden", !!(measuring && measuring.ok));
+  if(pane==="range" && rangeData) renderState(rangeData);
   // The tabs go away when the link does, so anyone left on a pane that frames
   // the enclosure would be looking at an empty window with nothing to press.
   // The range and the shot history are not that: they are this session's own
@@ -905,18 +1304,46 @@ function render(data){
     b.classList.toggle("primary", b.dataset.sim===data.simulator);
     b.classList.toggle("quiet", b.dataset.sim!==data.simulator);
   });
-  renderDetails(data);
+  if($("devConsole").open) renderConsole();
 }
 
 function doAction(id, button){
+  if(id==="wifiScan"){
+    WIFI.networks=null; WIFI.error=null;
+    WIFI.dismissed=JSON.stringify(networkOf(status).lastError||null);
+    return render(status);
+  }
+  if(id==="wifiHidden"){ WIFI.chosen={ssid:"", hidden:true}; WIFI.stage="password"; return render(status); }
+  if(id==="wifiBack"){ WIFI.stage=null; WIFI.chosen=null; showError(null); return render(status); }
+  if(id==="wifiClose"){ closeWifi(); return render(status); }
+  if(id==="wifiCountry") return run(button, ()=>api("/api/enclosure",
+    {command:"setCountry", arguments:{country:$("wifiCountryPick").value}}));
+  if(id==="wifiDirect") return run(button, async()=>{
+    if(!confirm("Play without a router?\n\nThis computer stays on PiTrac's own Wi-Fi, which has no internet. You can change this later.")) return;
+    await api("/api/enclosure",{command:"setDirectMode", arguments:{enabled:true}});
+    closeWifi();
+  });
+  if(id==="wifiJoin"){
+    const c=WIFI.chosen, ssid=c.hidden ? $("wifiName").value.trim() : c.ssid, password=$("wifiPassword").value;
+    if(!ssid) return showError(new Error("Type the name of your network"));
+    showError(null);
+    return joinWifi(ssid, password, c.hidden);
+  }
   if(id==="wizStart"){ wizard.started=true; return refresh(); }
   if(id==="wizBackSim"){ wizard.simPicked=false; return refresh(); }
-  if(id==="wizSimGspro"||id==="wizSimE6") return run(button, async()=>{
-    await api("/api/simulator",{simulator:id==="wizSimGspro"?"gspro":"e6"});
+  const modes={wizLocal:"local", wizOgs:"ogs", wizGspro:"gspro"};
+  if(modes[id]) return run(button, async()=>{
+    await api("/api/simulator",{simulator:modes[id]});
     wizard.simPicked=true;
   });
+  if(id==="wizRange") return run(button, async()=>{
+    await api("/api/finish-setup",{done:true});
+    showPane("range");
+  });
+  if(id==="range") return showPane("range");
   if(id==="wizFinish") return run(button, ()=>api("/api/finish-setup",{done:true}));
   if(id==="find") return run(button, findDevices);
+  if(id==="connectHere") return run(button, ()=>api("/api/connect",{deviceId:status.activeDeviceId, takeOver:true}));
   if(id==="check") return run(button, ()=>api("/api/check",{}));
   if(id==="test") return run(button, async()=>{
     if(!confirm("Send a test shot to "+status.simulatorLabel+"?\n\nThis is a real shot. If a round is open it may be scored.")) return;
@@ -929,235 +1356,90 @@ function doAction(id, button){
   if(id==="setup") return showPane("setup");
 }
 
-//: Which desktop.state values mean "there is something the persistent
-//: indicator should keep saying," as opposed to a routine idle/checking/
-//: up-to-date answer that is correctly shown by staying silent.
-const DESKTOP_UPDATE_VISIBLE_STATES=new Set([
-  "checking","available","downloading","cancelled","verifying","staging",
-  "ready-to-restart","preflight-failed","installing","awaiting-restart-verification",
-  "rollback","rolled-back","restart-required","check-failed","download-failed",
-  "verify-failed","install-failed",
+//: The states in which this computer tried to install an update itself and
+//: could not. Everything else either is quietly fine or is still going.
+const DESKTOP_UPDATE_STUCK_STATES=new Set([
+  "preflight-failed","rolled-back","download-failed","verify-failed","install-failed",
 ]);
-const DESKTOP_UPDATE_BAD_STATES=new Set([
-  "preflight-failed","rolled-back","check-failed","download-failed","verify-failed","install-failed",
-]);
-//: Which available version the prominent card has already been shown for
-//: once. Comparing against this, not against "have we ever shown a card,"
-//: is what lets a second, newer release re-open the notice even if an
-//: earlier one had been dismissed.
-let updateNoticeShownFor="", updateNoticeDismissed=false;
 
-function updateIndicatorText(state, desktop){
-  const version=desktop.availableVersion||desktop.stagedTargetVersion||"";
-  const withVersion=text=>version?text+" ("+version+")":text;
+// What an update is doing right now, in one line, or nothing. Updates check,
+// download, verify and install themselves -- the desktop first, then PiTrac to
+// exactly the same version -- so there is nothing here to press and nothing
+// to dismiss, only something to read while it happens.
+function updateActivity(state, desktop, plan){
+  const version=desktop.stagedTargetVersion||desktop.availableVersion||plan.targetVersion||"";
   switch(state){
-    case "checking": return "Checking for desktop updates…";
-    case "available": return withVersion("Desktop update available");
-    case "downloading": return "Downloading the desktop update…";
-    case "cancelled": return "Desktop update cancelled";
-    case "verifying": return "Verifying the desktop update…";
-    case "staging": return "Validating and preparing the desktop update…";
-    case "ready-to-restart": return withVersion("Desktop update ready to install");
-    case "installing": return "Installing the desktop update…";
-    case "awaiting-restart-verification": return "Verifying the restarted desktop app…";
-    case "rollback": return "Restoring the previous desktop version…";
-    case "rolled-back": return "The previous desktop version was restored";
-    case "preflight-failed": return "Automatic installation was safely refused";
-    case "restart-required": return "Update installed — start PiTrac Easy-Connect again";
-    case "check-failed": return "Could not check for a desktop update";
-    case "download-failed": return "The desktop update download failed";
-    case "verify-failed": return "The desktop update failed verification";
-    case "install-failed": return "The desktop update could not be installed";
-    default: return "";
+    case "downloading": case "verifying": case "staging":
+      // Fetched ahead of the click; only worth saying once it was asked for.
+      return desktop.installWhenReady ? "Getting update "+version+" ready…" : "";
+    case "ready-to-restart": return "";
+    case "installing": case "awaiting-restart-verification": return "Installing update "+version+"…";
+    case "rollback": return "Putting the previous version back…";
+    case "restart-required": return "Update installed. Start PiTrac Easy-Connect again to finish.";
   }
-}
-
-function renderUpdateIndicator(desktop){
-  const indicator=$("updateIndicator");
-  const state=(desktop&&desktop.state)||"idle";
-  if(!DESKTOP_UPDATE_VISIBLE_STATES.has(state)){
-    indicator.classList.add("hidden");
-    indicator.onclick=null;
-    return;
-  }
-  indicator.classList.remove("hidden");
-  indicator.classList.toggle("bad", DESKTOP_UPDATE_BAD_STATES.has(state));
-  indicator.textContent=updateIndicatorText(state, desktop);
-  // Bringing the card back is the only thing dismissing it ever does --
-  // never hides the update itself, only the interruption.
-  indicator.onclick=()=>{ updateNoticeDismissed=false; if(status) render(status); };
-}
-
-function renderDesktopUpdateCard(host, desktop, plan){
-  const state=desktop.state||"idle";
-
-  if(state==="available"){
-    const version=desktop.availableVersion||plan.targetVersion||"";
-    if(updateNoticeShownFor!==version){
-      // A newer (or first-seen) version is due its own notice even if an
-      // older one had already been waved off.
-      updateNoticeShownFor=version;
-      updateNoticeDismissed=false;
-    }
-    if(updateNoticeDismissed){ host.innerHTML=""; return; }
-    host.innerHTML='<div class="update"><span>Desktop update available: PiTrac Easy-Connect '+
-      esc(version)+' (this computer has '+esc(desktop.installedVersion||"")+').</span>'+
-      '<span class="update-actions">'+
-      '<button class="quiet" id="remindLater">Remind me later</button>'+
-      '<button class="primary" id="updateNow">Update now</button></span></div>';
-    $("updateNow").addEventListener("click",e=>run(e.target, async()=>{
-      await api("/api/update/download",{});
-    }));
-    $("remindLater").addEventListener("click",()=>{
-      updateNoticeDismissed=true;
-      host.innerHTML="";
-    });
-    return;
-  }
-
-  if(state==="downloading" || state==="verifying" || state==="staging"){
-    const progress=(desktop.downloadTotalBytes&&state==="downloading")
-      ? " ("+Math.floor((desktop.downloadProgress||0)*100)+"%)" : "";
-    host.innerHTML='<div class="update"><span>'+esc(desktop.detail||
-      (state==="downloading"?"Downloading the update…":"Verifying the update…"))+esc(progress)+'</span>'+
-      (desktop.canCancel?'<button class="quiet" id="cancelUpdate">Cancel</button>':'')+'</div>';
-    const cancel=$("cancelUpdate");
-    if(cancel) cancel.addEventListener("click",e=>run(e.target,()=>api("/api/update/cancel",{})));
-    return;
-  }
-
-  if(state==="ready-to-restart"){
-    host.innerHTML='<div class="update"><span>'+esc(desktop.detail||"The update is ready.")+
-      '</span><button class="primary" id="restartNow">Restart and install</button></div>';
-    $("restartNow").addEventListener("click",e=>run(e.target, async()=>{
-      const result=await api("/api/update/apply",{});
-      host.innerHTML='<div class="update"><span>'+esc(result.detail||"")+'</span></div>';
-    }));
-    return;
-  }
-
-  if(state==="installing"){
-    host.innerHTML='<div class="update"><span>Installing and restarting…</span></div>';
-    return;
-  }
-
-  if(state==="restart-required"){
-    host.innerHTML='<div class="update"><span>'+esc(desktop.detail||
-      "The update finished. Start PiTrac Easy-Connect again to use it.")+'</span></div>';
-    return;
-  }
-
-  if(state==="cancelled" || state==="preflight-failed" || state==="rolled-back" ||
-     state==="download-failed" || state==="verify-failed" || state==="install-failed"){
-    const manual=!!desktop.savedPackagePath;
-    host.innerHTML='<div class="update"><span>'+esc(desktop.detail||
-      "That update could not be completed.")+'</span>'+
-      '<span class="update-actions">'+
-      '<button class="quiet" id="retryUpdate">Try again</button>'+
-      (manual?'<button class="quiet" id="getUpdate">'+esc(desktop.revealAction||
-        "Show downloaded file")+'</button>':'')+'</span></div>';
-    $("retryUpdate").addEventListener("click",e=>run(e.target, async()=>{
-      await api("/api/update/download",{});
-    }));
-    if(manual) wireDesktopDownload(host, desktop.savedPackagePath, plan.targetVersion, true);
-    return;
-  }
-
-  // idle/checking/up-to-date/check-failed but the coordination plan still
-  // says a desktop update is required (a source-style service too old to
-  // send desktop.state, or a check that has not landed yet) -- always leave
-  // something actionable rather than a blank banner.
-  host.innerHTML='<div class="update"><span>'+esc(plan.detail||desktop.detail||"")+'</span>'+
-    '<button class="quiet" id="getUpdate">Get desktop update</button></div>';
-  wireDesktopDownload(host, plan.downloadUrl, plan.targetVersion);
+  if(plan.phase==="pi-update-required" || plan.phase==="verifying-pi")
+    return "Updating PiTrac to "+(plan.targetVersion||"")+"…";
+  return "";
 }
 
 function renderUpdate(update){
-  const host=$("update");
-  if(!update){
-    host.innerHTML="";
-    renderUpdateIndicator(null);
+  const host=$("update"), indicator=$("updateIndicator");
+  const plan=(update&&update.coordination)||{};
+  const desktop=(update&&update.desktop)||{};
+  const state=desktop.state||"idle";
+  const line=update?updateActivity(state, desktop, plan):"";
+  indicator.classList.toggle("hidden", !line);
+  indicator.textContent=line;
+  // An update this computer could not install by itself -- typically an app
+  // run from where it cannot replace itself. The verified package is kept;
+  // this shows where.
+  if(update && DESKTOP_UPDATE_STUCK_STATES.has(state) && desktop.savedPackagePath){
+    host.innerHTML='<div class="update"><span>'+esc(desktop.detail||
+      "Easy-Connect could not update itself.")+'</span><span class="update-actions">'+
+      '<button class="quiet" id="getUpdate">'+esc(desktop.revealAction||"Show downloaded file")+
+      '</button></span></div>';
+    wireDesktopDownload(host, desktop.savedPackagePath);
     return;
   }
-  const plan=update.coordination||{};
-  const desktop=update.desktop||{};
-  renderUpdateIndicator(desktop);
-
-  if(plan.phase==="desktop-update-required"){
-    renderDesktopUpdateCard(host, desktop, plan);
+  // A newer version: offered at the top of the startup page, with one button,
+  // until it is installed. There is no "later" -- playing on outdated code
+  // should be a choice made knowingly, not a dismissed card. PiTrac is
+  // brought to the same version by itself once this computer restarts.
+  if(update && plan.phase==="desktop-update-required" && plan.targetVersion &&
+     !["installing","awaiting-restart-verification","rollback","restart-required"].includes(state)){
+    const asked=!!desktop.installWhenReady;
+    host.innerHTML='<div class="update offer"><span><strong>PiTrac Easy-Connect '+
+      esc(plan.targetVersion)+' is available</strong>This computer has '+
+      esc(desktop.installedVersion||plan.installedVersion||"")+
+      '. Updating restarts Easy-Connect, then updates PiTrac by itself.</span>'+
+      '<button class="primary" id="updateNow"'+(asked?" disabled":"")+'>'+
+      (asked?"Getting it ready…":"Update now")+'</button></div>';
+    if(!asked) $("updateNow").addEventListener("click",e=>run(e.target, async()=>{
+      const result=await api("/api/update/now",{});
+      if(result && result.started===false && result.detail)
+        throw Object.assign(new Error(result.detail),{info:{failed:result.detail}});
+    }));
     return;
   }
-  if(plan.phase==="pi-update-required"){
-    host.innerHTML='<div class="update"><span>'+esc(plan.detail||"")+'</span>'+
-      '<button class="quiet" id="syncPi">Update PiTrac to '+
-      esc(plan.targetVersion||"")+'</button></div>';
-    $("syncPi").addEventListener("click",e=>run(e.target,()=>beginPiUpdate(
-      plan.targetVersion,host,"update")));
-    return;
-  }
-  if(plan.phase==="verifying-pi" || plan.phase==="blocked"){
-    host.innerHTML='<div class="update"><span>'+esc(plan.detail||"")+'</span></div>';
-    return;
-  }
-  if(plan.phase){ host.innerHTML=""; return; }
-
-  // Compatibility for a source service old enough not to send a coordinated
-  // plan. It may update only itself; the Pi is never touched from this path.
-  if(!update.available){ host.innerHTML=""; return; }
-  // Offer to install only when this copy can actually install it; otherwise
-  // send them to the download rather than promising something that will fail.
-  const action = update.canApply
-    ? '<button class="quiet" id="doUpdate">Update</button>'
-    : '<button class="quiet" id="getUpdate">Get it</button>';
-  host.innerHTML=`<div class="update"><span>${esc(update.detail)}</span>${action}</div>`;
-  const install=$("doUpdate");
-  if(install) install.addEventListener("click",e=>run(e.target, async()=>{
-    const result=await api("/api/update/apply",{});
-    host.innerHTML=`<div class="update"><span>${esc(result.detail)}</span></div>`;
-  }));
-  const get=$("getUpdate");
-  if(get) wireDesktopDownload(host,update.downloadUrl);
+  host.innerHTML="";
 }
 
-function wireDesktopDownload(host,savedPath,target,isLocalPackage){
+function wireDesktopDownload(host,savedPath){
   const get=$("getUpdate");
   if(!get) return;
   get.addEventListener("click",e=>run(e.target,async()=>{
-    if(isLocalPackage){
-      const result=await api("/api/update/reveal",{});
-      const exact=result.path||savedPath||"";
-      host.innerHTML='<div class="update"><span>'+esc(result.detail||
-        "Use the verified update package saved by Easy-Connect.")+
-        (exact?'<br><code>'+esc(exact)+'</code>':'')+'</span>'+
-        (exact?'<button class="quiet" id="copyUpdate">Copy path</button>':'')+'</div>';
-      const copy=$("copyUpdate");
-      if(copy) copy.addEventListener("click",async event=>{
-        const copied=await copyText(exact);
-        event.target.textContent=copied?"Path copied":"Copy failed — use the path shown";
-      });
-      return;
-    }
-    if(target){
-      const prepared=await api("/api/update/prepare",{targetTag:target});
-      if(!prepared.prepared){
-        host.innerHTML='<div class="update"><span>'+esc(prepared.detail||
-          "That update could not be prepared.")+'</span></div>';
-        return;
-      }
-    }
-    const started=await api("/api/update/download",{});
-    host.innerHTML='<div class="update"><span>'+esc(started.detail||
-      (started.started?"Downloading the update inside Easy-Connect…":
-        "Easy-Connect could not start the update download."))+'</span></div>';
+    const result=await api("/api/update/reveal",{});
+    const exact=result.path||savedPath||"";
+    host.innerHTML='<div class="update"><span>'+esc(result.detail||
+      "Use the verified update package saved by Easy-Connect.")+
+      (exact?'<br><code>'+esc(exact)+'</code>':'')+'</span>'+
+      (exact?'<button class="quiet" id="copyUpdate">Copy path</button>':'')+'</div>';
+    const copy=$("copyUpdate");
+    if(copy) copy.addEventListener("click",async event=>{
+      const copied=await copyText(exact);
+      event.target.textContent=copied?"Path copied":"Copy failed — use the path shown";
+    });
   }));
-}
-
-async function beginPiUpdate(target,host,style){
-  host.innerHTML='<div class="'+style+'"><span>Requesting the exact '+esc(target)+
-    ' Pi-service release. The connection will drop while PiTrac restarts.</span></div>';
-  const done=await api("/api/update/pi",{targetTag:target});
-  host.innerHTML='<div class="'+style+'"><span>'+esc(done.detail||"")+'</span></div>';
-  return done;
 }
 
 async function copyText(value){
@@ -1172,20 +1454,66 @@ async function copyText(value){
   }catch(_error){ return false; }
 }
 
+const diagnosticEvents=[];
+function logDiagnostic(source, message){
+  if(!message) return;
+  const line=source+" · "+message;
+  if(diagnosticEvents.length && diagnosticEvents[diagnosticEvents.length-1].line===line) return;
+  diagnosticEvents.push({line, at:new Date().toLocaleTimeString()});
+  if(diagnosticEvents.length>50) diagnosticEvents.shift();
+  if($("devConsole").open) renderEvents();
+}
+function renderEvents(){
+  $("eventLog").textContent=diagnosticEvents.map(e=>e.at+"  "+e.line).join("\n") || "No events yet.";
+}
+function renderConsole(){
+  renderEvents();
+  if(status){ renderDetails(status); loadCameras(); }
+}
+function openConsole(){
+  if(!$("devConsole").open) $("devConsole").showModal();
+  renderConsole();
+}
+$("openConsole").addEventListener("click", openConsole);
+$("closeConsole").addEventListener("click", ()=>$("devConsole").close());
+document.addEventListener("keydown", event=>{
+  if(event.altKey && event.shiftKey && event.code==="KeyD"){
+    event.preventDefault();
+    if($("devConsole").open) $("devConsole").close(); else openConsole();
+  }
+});
+window.addEventListener("error", event=>logDiagnostic("Interface", event.message));
+window.addEventListener("unhandledrejection", event=>
+  logDiagnostic("Interface", event.reason && event.reason.message));
+
 function renderDetails(data){
   const device=(data.link&&data.link.device)||{};
   const enclosure=data.enclosure||{};
   const network=enclosure.network||{};
   const shots=data.shots||{};
+  const sim=data.simulatorStatus||{};
   const update=data.update||{};
   const rows=[["Enclosure",device.displayName||"-"],["Device",device.deviceId||"-"],
     ["Address",(data.link&&data.link.address)||"-"],
+    ["Simulator",sim.endpoint || data.simulatorLabel || "-"],
+    ["Simulator status",[sim.errorCode,sim.message].filter(Boolean).join(" · ")],
     ["Wi-Fi",(network.connection&&network.connection.ssid)||"-"],
-    ["Shots sent",shots.delivered!=null?shots.delivered:"-"],
-    ["Not delivered",shots.lost!=null?shots.lost:"-"],
+    [isLocal(data)?"Shots recorded":"Shots sent",shots.delivered!=null?shots.delivered:"-"],
+    [isLocal(data)?"Not recorded":"Not delivered",shots.lost!=null?shots.lost:"-"],
     ["PiTrac",device.version||"-"],["Easy-Connect",data.version],
     ["Versions match",update.enclosureVersion?(update.versionsMatch?"yes":"no — update both"):"-"],
     ["Updates",update.detail||"-"]];
+  // What the enclosure saw at each level when a camera is missing, so a cable
+  // fault and a software fault can be told apart without opening a terminal.
+  const cameraCheck=((enclosure.selfTest||{}).checks||[]).find(c=>c.key==="cameras");
+  const seen=cameraCheck&&cameraCheck.diagnosis&&cameraCheck.diagnosis.evidence;
+  if(seen){
+    rows.push(["Camera detection", seen.autoDetect?"automatic at power-on":"off in config.txt"]);
+    rows.push(["Cameras the Pi looked for", seen.expectedSensors.length?seen.expectedSensors.join(", "):"none answered"]);
+    rows.push(["Cameras working", seen.boundSensors.length?seen.boundSensors.join(", "):"none"]);
+    rows.push(["Camera software", seen.rpicamMessage||(seen.listed+" listed")]);
+    if(seen.kernelLines.length) rows.push(["Kernel said", seen.kernelLines[seen.kernelLines.length-1]]);
+  }
   $("kv").innerHTML=rows.map(([k,v])=>`<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("");
 }
 
@@ -1197,6 +1525,7 @@ async function findDevices(){
   const host=$("pick");
   try{
     const data=await api("/api/search",{});
+    for(const e of data.enclosures || []) logDiagnostic("Discovery", e.displayName+" · "+e.address);
     lastSearchAt=Date.now();
     const known=status?status.pairedEnclosures.map(e=>e.deviceId):[];
     if(data.problem){
@@ -1207,7 +1536,7 @@ async function findDevices(){
     }
     if(!data.enclosures.length){
       host.classList.add("hidden");
-      if(!data.problem){
+      if(!data.problem && !WIFI.stage && !(status && status.onSetupWifi)){
         const missing=new Error("No PiTrac was found.");
         missing.info={failed:"No PiTrac was found.",
           nextStep:"Check that PiTrac has power and is on this same network, then search again."};
@@ -1228,12 +1557,12 @@ async function findDevices(){
     host.classList.remove("hidden");
     host.innerHTML=data.enclosures.map(e=>`
       <button class="device" data-id="${esc(e.deviceId)}" data-paired="${e.paired?"1":""}">
-        <span><strong>${esc(e.displayName)}</strong><small>${esc(e.address)}</small></span>
-        <span class="tag ${e.paired?"on":""}">${e.paired?"PAIRED":"NEW"}</span>
+        <span><strong>${esc(e.displayName)}</strong></span>
+        <span class="tag ${e.paired?"on":""}">${e.paired?"Saved":"Pair"}</span>
       </button>`).join("");
     host.querySelectorAll(".device").forEach(button=>button.addEventListener("click",()=>{
       const id=button.dataset.id;
-      if(button.dataset.paired) return run(button, ()=>api("/api/connect",{deviceId:id}));
+      if(button.dataset.paired==="1") return run(button, ()=>api("/api/connect",{deviceId:id}));
       // There is nothing to type. Ask, and let the enclosure decide.
       run(button, async()=>{
         try{ await api("/api/pair",{deviceId:id}); }
@@ -1248,7 +1577,7 @@ async function findDevices(){
         }
       });
     }));
-  }catch(error){ showError(error); host.classList.add("hidden"); }
+  }catch(error){ showError(error, "", "search"); host.classList.add("hidden"); }
   finally{ searchInFlight=false; }
 }
 
@@ -1259,6 +1588,7 @@ async function findDevices(){
 function renderKnownPis(data){
   const host=$("knownPis");
   const list=data.pairedEnclosures||[];
+  if(!changed(host, JSON.stringify([list, data.activeDeviceId, !!(data.link && data.link.connected)]))) return;
   if(!list.length){ host.classList.add("hidden"); host.innerHTML=""; return; }
   host.classList.remove("hidden");
   host.innerHTML='<h3>Known PiTracs</h3>'+list.map(e=>`
@@ -1277,59 +1607,46 @@ function renderKnownPis(data){
 // until its owner says so. Show its own page, so whoever is here can do that
 // without being told to go and find a browser.
 function showAsk(enclosure){
-  const address=enclosure && enclosure.address ? enclosure.address.split(":")[0] : "";
-  const port=(enclosure && enclosure.portalPort) || 80;
-  const base=address ? "http://"+address+(port===80?"":":"+port) : "";
-  const frame=$("askFrame"), fallback=$("askNote");
-  if(base){
-    frame.style.display=""; frame.src=base;
-    fallback.textContent="You can also do this at "+base+" from any device on this Wi-Fi.";
-  }else{
-    frame.style.display="none"; frame.removeAttribute("src");
-    fallback.textContent="";
-  }
+  askingFor=enclosure||null;
+  $("askHead").textContent=((enclosure&&enclosure.displayName)||"This PiTrac")+" already has a computer";
+  $("askCard").value="";
   document.body.classList.add("pairing");
   $("askBox").classList.remove("hidden");
+  $("askCard").focus();
 }
 
 function closeAsk(){
-  $("askFrame").removeAttribute("src");  // stop it polling once it is hidden
+  askingFor=null;
+  $("askCard").value="";  // never left lying in the page
   document.body.classList.remove("pairing");
   $("askBox").classList.add("hidden");
   $("err").innerHTML="";  // the panel is gone, so the reason for it is stale
 }
 
-$("cancelPair").addEventListener("click",()=>{ closeAsk(); refresh(); });
+let askingFor=null;
+async function pairAsked(button, body){
+  if(!askingFor) return;
+  const id=askingFor.deviceId;
+  await run(button, async()=>{
+    await api("/api/pair",{deviceId:id, ...body});
+    closeAsk();
+  });
+}
+$("askCardForm").addEventListener("submit",e=>{
+  e.preventDefault();
+  const password=$("askCard").value;
+  if(!password){ $("askCard").focus(); return; }
+  pairAsked($("askCardPair"), {ownerCardPassword:password});
+});
+$("askRetry").addEventListener("click",e=>pairAsked(e.target, {}));
 
-// The enclosure updates itself, driven from here, because nobody is going to
-// SSH into it. The app only asks; the Pi does the work and restarts itself.
-$("checkPiUpdate").addEventListener("click",e=>run(e.target, async()=>{
-  const host=$("piUpdate");
-  const status=await api("/api/update/check",{});
-  const plan=status.coordination||{};
-  if(plan.phase==="synchronized"){
-    host.innerHTML='<div class="note good">'+esc(plan.detail||"Versions match.")+'</div>';
-    return;
-  }
-  if(plan.phase!=="pi-update-required"){
-    host.innerHTML='<div class="note">'+esc(plan.detail||status.detail||"")+'</div>';
-    renderUpdate(status);
-    return;
-  }
-  host.innerHTML='<div class="note">'+esc(plan.detail||"")+'</div>'+
-    '<button class="quiet" id="doPiUpdate">Update PiTrac to '+
-    esc(plan.targetVersion||"")+'</button>';
-  $("doPiUpdate").addEventListener("click",ev=>run(ev.target, async()=>{
-    const done=await beginPiUpdate(plan.targetVersion,host,"note");
-    if(!done.started) host.firstElementChild.classList.add("bad");
-  }));
-}));
+$("cancelPair").addEventListener("click",()=>{ closeAsk(); refresh(); });
 
 $("showRaw").addEventListener("click",e=>run(e.target, async()=>{
   const data = await api("/api/raw-shots");
   const host = $("rawShots");
   if(!data.shots.length){
-    host.innerHTML='<div class="note">Nothing yet. Hit a ball, or send a test shot.</div>';
+    host.innerHTML='<div class="note">Nothing yet. Hit a ball.</div>';
     return;
   }
   const warn = data.unitsUnexpected
@@ -1352,6 +1669,9 @@ document.querySelectorAll("[data-sim]").forEach(button=>button.addEventListener(
   e=>run(e.currentTarget, ()=>api("/api/simulator",{simulator:e.currentTarget.dataset.sim}))));
 $("testShot").addEventListener("click",e=>doAction("test",e.target));
 $("setupLink").addEventListener("click",()=>showPane("setup"));
+$("changeWifi").addEventListener("click",()=>{
+  closeWifi(); WIFI.open=true; showPane("play"); render(status);
+});
 $("restart").addEventListener("click",e=>run(e.target, async()=>{
   await api("/api/enclosure",{command:"restartPitrac"});
   $("note").innerHTML='<div class="note good">PiTrac was restarted.</div>';
@@ -1362,6 +1682,7 @@ $("pairAnotherComputer").addEventListener("click",e=>run(e.target, async()=>{
   // already proves this copy of Easy-Connect holds a trusted pairing.
   await api("/api/enclosure",{command:"openPairing"});
   $("note").innerHTML='<div class="note good">PiTrac will accept one more computer for the next five minutes.</div>';
+  clearNote(5*60*1000);
 }));
 $("shutdown").addEventListener("click",e=>run(e.target, async()=>{
   if(!confirm("Shut PiTrac down safely?\n\nWait for the green light on the Raspberry Pi to stop blinking before unplugging it.")) return;
@@ -1373,7 +1694,7 @@ $("forget").addEventListener("click",e=>run(e.target, async()=>{
   await api("/api/forget",{deviceId:status.activeDeviceId});
 }));
 $("quit").addEventListener("click",e=>run(e.target, async()=>{
-  if(!confirm("Stop Easy-Connect?\n\nShots will stop reaching your simulator until you start it again.")) return;
+  if(!confirm("Stop Easy-Connect?\n\nShots will not be recorded or sent anywhere until you start it again.")) return;
   await api("/api/quit",{});
   document.body.innerHTML='<main><div class="brand">PiTrac Easy-Connect</div>'+
     '<div class="status"><div class="dot"></div><div><h1>Easy-Connect has stopped</h1>'+
@@ -1409,23 +1730,32 @@ $("bkFile").addEventListener("change",async event=>{
     const info=await api("/api/backup/inspect",{file:text});
     $("bkPreview").innerHTML=`<div class="note"><strong>${esc(info.displayName)}</strong>,
       ${esc(info.createdText)}<br>${info.sectionLabels.map(esc).join(", ")}
-      ${info.sameDevice?"":"<br><span style='color:var(--amber)'>From a different enclosure.</span>"}
+      ${info.sameDevice&&info.sameHardware!==false?"":"<br><span style='color:var(--amber)'>From a different enclosure.</span>"}
       </div><button class="quiet" id="doRestore" style="margin-top:9px">Restore this</button>`;
     $("doRestore").addEventListener("click",b=>run(b.target, async()=>{
       // Calibration describes one particular pair of cameras in one
       // particular enclosure. Sending the override without asking meant an
       // amber note was the only thing between somebody and a machine
       // calibrated for a different unit.
-      if(!info.sameDevice){
+      const elsewhere=!info.sameDevice||info.sameHardware===false;
+      if(elsewhere){
         if(!confirm("This backup is from a different PiTrac.\n\n"+
             "Its camera calibration describes that enclosure's cameras, not "+
             "this one's. Restoring it will make this PiTrac measure shots "+
             "incorrectly until it is calibrated again.\n\n"+
             "Restore it anyway?")) return;
       }
+      // How hard the strobe is driven is only right for one circuit board, and
+      // too hard for it can damage it. Only offered on the same Raspberry Pi,
+      // and even then only the owner knows whether the board was changed.
+      const sameBoard=info.canRestoreStrobe && confirm(
+        "Restore the strobe settings too?\n\n"+
+        "Press OK only if the connector board and strobe have NOT been changed since "+
+        "this backup was made. The wrong settings can damage the strobe.\n\n"+
+        "Cancel keeps the settings this PiTrac has now. Everything else is restored either way.");
       const result=await api("/api/backup/restore",{file:text, calibration:true, preferences:true,
         identity:info.sections.includes("identity"), pairings:info.sections.includes("pairings"),
-        confirmDifferentDevice:!info.sameDevice});
+        confirmDifferentDevice:elsewhere, confirmSameBoard:sameBoard});
       $("bkPreview").innerHTML="";
       // PiTrac reads its calibration at startup, so it keeps using the old
       // one until it is restarted. Saying "Restored" and stopping there left
@@ -1439,7 +1769,7 @@ $("bkFile").addEventListener("change",async event=>{
           $("note").innerHTML='<div class="note good">Restored and PiTrac restarted.</div>';
         }catch(err){
           $("note").innerHTML='<div class="note bad">Restored, but PiTrac could '+
-            'not be restarted. Restart it from Advanced before playing.</div>';
+            'not be restarted. Restart it from Device settings before playing.</div>';
         }
       }else{
         $("note").innerHTML='<div class="note good">Restored: '+
@@ -1453,14 +1783,25 @@ $("bkFile").addEventListener("change",async event=>{
 // --- the window's tabs ---------------------------------------------------
 
 function showPane(name){
+  const leaving=pane;
   pane=name;
+  if(leaving==="cameras" && name!=="cameras") camRelease();
+  (name==="play" ? $("homeAlert") : $("paneAlert")).appendChild($("err"));
+  if(name==="shots" && status){ renderShots(status.shotLog); renderImages(status.enclosure); }
   document.querySelectorAll(".pane").forEach(p=>p.classList.toggle("on", p.id==="pane-"+name));
-  document.querySelectorAll("#tabs button").forEach(b=>b.classList.toggle("on", b.dataset.pane===name));
+  document.querySelectorAll("#tabs button").forEach(b=>{
+    b.classList.toggle("on", b.dataset.pane===name);
+    if(b.dataset.pane===name) b.setAttribute("aria-current","page"); else b.removeAttribute("aria-current");
+  });
   if(name==="range"){
     // The canvas has no size until its pane is shown, so the context is
     // created on first open rather than at load.
-    if(RANGE.start()){ RANGE.resize(); refreshRange(); }
+    if(RANGE.start()) RANGE.resize();
+    refreshRange();
   }
+  if(name==="cameras" && CAM.camera && !CAM.failed) camOpen(CAM.camera);
+  if(name==="cameras") calRefresh();
+  unloadHiddenFrames();
   loadFrames();
 }
 document.querySelectorAll("#tabs button").forEach(button=>
@@ -1472,838 +1813,346 @@ document.addEventListener("click",function(event){
   if(card && !card.disabled) showPane(card.dataset.pane);
 });
 
-// --- the practice range --------------------------------------------------
+// --- looking through PiTrac's cameras --------------------------------------
 //
-// Hand-written WebGL rather than a rendering library: the scene is a ground
-// plane, a sky, some markers and a few lines, which is not worth 600 KB of
-// dependency in a project that otherwise ships nothing but the standard
-// library. The scene is a ground plane, a sky, some markers and a few lines,
-// which is not worth a rendering library in a project that otherwise ships
-// nothing but the standard library, and would not work offline if it did.
-//
-// The page does no physics. Trajectories arrive from the companion already
-// computed, and this only draws them.
+// The app relays PiTrac's own camera feed (camera_feed.py). The feed stays
+// open only while this asks for pictures, so the loop runs only while the
+// Cameras tab is showing and the window is visible; PiTrac gets the camera
+// back when either stops, and the camera is told to close at once on leaving.
 
-const YARD = 0.9144;
-const RANGE = (function(){
-  let gl=null, canvas=null, programs=null, raf=null, lost=false;
-  let meshes={}, dynamic={}, skyBuffer=null, lastViewProj=null;
-  let shots=[], byClub=[], targets=[], markers=[], count=0;
-  // Kept in one place: the declaration and setView must not drift apart, or
-  // the range opens on a camera no button can reproduce.
-  const VIEWS = {
-    behind: {yaw:0.62, pitch:0.30, dist:205},
-    down:   {yaw:0.0,  pitch:0.055, dist:120},
-  };
-  // Down the line is where the golfer stands, so it is what the range
-  // opens on: this is a first-person simulator, not a broadcast replay.
-  let view="down", orbit=Object.assign({}, VIEWS.down), drag=null;
-  let animation=null, lastFrame=0;
+const CAM={camera:0, frame:0, failed:false, looping:false, sharp:0, best:0, seq:0};
 
-  const reduced = window.matchMedia &&
-    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+function camShowing(){ return pane==="cameras" && !document.hidden && CAM.camera && !CAM.failed; }
 
-  // --- shaders ----------------------------------------------------------
-  //
-  // Four programs rather than one that does everything: a sky, lit ground with
-  // procedural grass, lit solid geometry, and unlit lines. Each stays short
-  // enough to read, and none of them branches on what it is drawing.
-
-  const SUN = [0.38, 0.82, -0.42];        // direction toward the sun
-  const SKY_TOP = [0.204, 0.361, 0.573];
-  const SKY_HORIZON = [0.663, 0.741, 0.792];
-
-  // A full-screen triangle, coloured by the direction each pixel looks in.
-  const SKY_VERT = `#version 300 es
-    in vec2 aClip;
-    uniform mat4 uInverseViewProj;
-    out vec3 vRay;
-    void main(){
-      gl_Position = vec4(aClip, 1.0, 1.0);
-      vec4 near = uInverseViewProj * vec4(aClip, -1.0, 1.0);
-      vec4 far  = uInverseViewProj * vec4(aClip,  1.0, 1.0);
-      vRay = normalize(far.xyz/far.w - near.xyz/near.w);
-    }`;
-  const SKY_FRAG = `#version 300 es
-    precision highp float;
-    in vec3 vRay;
-    uniform vec3 uTop, uHorizon, uSun;
-    out vec4 outColor;
-    void main(){
-      vec3 ray = normalize(vRay);
-      float height = clamp(ray.y * 1.6 + 0.05, 0.0, 1.0);
-      vec3 sky = mix(uHorizon, uTop, pow(height, 0.62));
-      // A soft sun, and the glow it throws across the sky near it.
-      float toSun = max(dot(ray, normalize(uSun)), 0.0);
-      sky += vec3(1.0, 0.92, 0.76) * pow(toSun, 220.0) * 0.85;
-      sky += vec3(0.98, 0.86, 0.66) * pow(toSun, 7.0) * 0.14;
-      // Ground haze below the horizon, so the turf meets something.
-      sky = mix(vec3(0.596, 0.678, 0.729), sky, smoothstep(-0.055, 0.004, ray.y));
-      outColor = vec4(sky, 1.0);
-    }`;
-
-  // Ground: procedural turf. Mowing stripes, value noise for mottling, and a
-  // little normal jitter so it catches the light unevenly instead of reading
-  // as a sheet of plastic.
-  const GROUND_VERT = `#version 300 es
-    in vec3 aPos;
-    uniform mat4 uViewProj;
-    out vec3 vWorld;
-    void main(){ vWorld = aPos; gl_Position = uViewProj * vec4(aPos, 1.0); }`;
-  const GROUND_FRAG = `#version 300 es
-    precision highp float;
-    in vec3 vWorld;
-    uniform vec3 uSun, uEye;
-    out vec4 outColor;
-
-    float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-    float noise(vec2 p){
-      vec2 i = floor(p), f = fract(p);
-      vec2 u = f*f*(3.0-2.0*f);
-      return mix(mix(hash(i), hash(i+vec2(1,0)), u.x),
-                 mix(hash(i+vec2(0,1)), hash(i+vec2(1,1)), u.x), u.y);
-    }
-    float turf(vec2 p){
-      return noise(p*1.7)*0.55 + noise(p*7.3)*0.28 + noise(p*23.0)*0.17;
-    }
-
-    void main(){
-      vec2 p = vWorld.xz;
-      float grain = turf(p * 0.9);
-
-      // Mown stripes: alternating bands cut in opposite directions, which is
-      // why a real fairway shows light and dark rows.
-      float band = floor(vWorld.z / 9.144);
-      float stripe = mod(band, 2.0) < 1.0 ? 1.06 : 0.90;
-      stripe *= 1.0 + (turf(p * 0.35) - 0.5) * 0.10;
-
-      vec3 base = mix(vec3(0.220, 0.396, 0.216), vec3(0.310, 0.522, 0.290), grain);
-      base *= stripe;
-
-      // Bare, darker ground once past the mown range.
-      float mown = 1.0 - smoothstep(58.0, 132.0, abs(vWorld.x));
-      mown *= 1.0 - smoothstep(275.0, 400.0, vWorld.z);
-      mown *= smoothstep(-70.0, -14.0, vWorld.z);
-      base = mix(vec3(0.196, 0.271, 0.165) * (0.72 + grain*0.55), base, mown);
-
-      // Lighting: a directional sun, and sky light from above.
-      vec3 jitter = normalize(vec3((turf(p*4.1)-0.5)*0.45, 1.0, (turf(p*4.7+9.0)-0.5)*0.45));
-      float sun = max(dot(jitter, normalize(uSun)), 0.0);
-      float ambient = 0.62 + 0.20 * jitter.y;
-      vec3 lit = base * (ambient + sun * 0.52);
-
-      // Distance haze, so the far end of the range recedes.
-      float away = clamp(length(vWorld - uEye) / 620.0, 0.0, 1.0);
-      lit = mix(lit, vec3(0.612, 0.694, 0.745), pow(away, 1.9) * 0.80);
-      outColor = vec4(lit, 1.0);
-    }`;
-
-  // Lit solid geometry: the ball, the flags, the target greens.
-  const SOLID_VERT = `#version 300 es
-    in vec3 aPos; in vec3 aNormal; in vec3 aColor;
-    uniform mat4 uViewProj;
-    out vec3 vNormal; out vec3 vColor; out vec3 vWorld;
-    void main(){
-      vNormal = aNormal; vColor = aColor; vWorld = aPos;
-      gl_Position = uViewProj * vec4(aPos, 1.0);
-    }`;
-  const SOLID_FRAG = `#version 300 es
-    precision highp float;
-    in vec3 vNormal; in vec3 vColor; in vec3 vWorld;
-    uniform vec3 uSun, uEye;
-    uniform float uAlpha;
-    out vec4 outColor;
-    void main(){
-      vec3 n = normalize(vNormal);
-      vec3 toSun = normalize(uSun);
-      float sun = max(dot(n, toSun), 0.0);
-      float ambient = 0.55 + 0.26 * clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
-      // A tight highlight, which is what makes a golf ball read as a golf ball.
-      vec3 toEye = normalize(uEye - vWorld);
-      float spec = pow(max(dot(reflect(-toSun, n), toEye), 0.0), 42.0);
-      vec3 lit = vColor * (ambient + sun * 0.58) + vec3(1.0, 0.97, 0.90) * spec * 0.60;
-      float away = clamp(length(vWorld - uEye) / 620.0, 0.0, 1.0);
-      lit = mix(lit, vec3(0.612, 0.694, 0.745), pow(away, 1.9) * 0.70);
-      outColor = vec4(lit, uAlpha);
-    }`;
-
-  // Unlit lines: tracers and markings. These are annotation, not scenery, and
-  // lighting them would only make them harder to follow.
-  const LINE_VERT = `#version 300 es
-    in vec3 aPos; in vec3 aColor;
-    uniform mat4 uViewProj;
-    out vec3 vColor; out vec3 vWorld;
-    void main(){ vColor = aColor; vWorld = aPos; gl_Position = uViewProj * vec4(aPos,1.0); }`;
-  const LINE_FRAG = `#version 300 es
-    precision highp float;
-    in vec3 vColor; in vec3 vWorld;
-    uniform vec3 uEye; uniform float uAlpha;
-    out vec4 outColor;
-    void main(){
-      float away = clamp(length(vWorld - uEye) / 660.0, 0.0, 1.0);
-      outColor = vec4(mix(vColor, vec3(0.612,0.694,0.745), pow(away,1.9)*0.55), uAlpha);
-    }`;
-
-  function compile(src, kind){
-    const s = gl.createShader(kind);
-    gl.shaderSource(s, src.trim());
-    gl.compileShader(s);
-    if(!gl.getShaderParameter(s, gl.COMPILE_STATUS))
-      throw new Error(gl.getShaderInfoLog(s) || "shader failed to compile");
-    return s;
-  }
-
-  function link(vertSrc, fragSrc, attribs){
-    const prog = gl.createProgram();
-    gl.attachShader(prog, compile(vertSrc, gl.VERTEX_SHADER));
-    gl.attachShader(prog, compile(fragSrc, gl.FRAGMENT_SHADER));
-    gl.linkProgram(prog);
-    if(!gl.getProgramParameter(prog, gl.LINK_STATUS))
-      throw new Error(gl.getProgramInfoLog(prog) || "program failed to link");
-    const record = {prog: prog, attrib: {}, uniform: {}};
-    attribs.forEach(function(name){ record.attrib[name] = gl.getAttribLocation(prog, name); });
-    const count = gl.getProgramParameter(prog, gl.ACTIVE_UNIFORMS);
-    for(let i=0;i<count;i++){
-      const info = gl.getActiveUniform(prog, i);
-      record.uniform[info.name] = gl.getUniformLocation(prog, info.name);
-    }
-    return record;
-  }
-
-  // --- small matrix helpers --------------------------------------------
-  function perspective(fovy, aspect, near, far){
-    const f = 1/Math.tan(fovy/2), d = near-far;
-    return [f/aspect,0,0,0, 0,f,0,0, 0,0,(far+near)/d,-1, 0,0,2*far*near/d,0];
-  }
-  function lookAt(eye, at, up){
-    const z = norm(sub(eye,at)), x = norm(cross(up,z)), y = cross(z,x);
-    return [x[0],y[0],z[0],0, x[1],y[1],z[1],0, x[2],y[2],z[2],0,
-            -dot(x,eye),-dot(y,eye),-dot(z,eye),1];
-  }
-  function multiply(a,b){
-    const o = new Array(16);
-    for(let r=0;r<4;r++) for(let c=0;c<4;c++)
-      o[c*4+r] = a[r]*b[c*4] + a[4+r]*b[c*4+1] + a[8+r]*b[c*4+2] + a[12+r]*b[c*4+3];
-    return o;
-  }
-  const sub=(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]];
-  const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
-  const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
-  function norm(v){ const l=Math.hypot(v[0],v[1],v[2])||1; return [v[0]/l,v[1]/l,v[2]/l]; }
-
-  // --- geometry ---------------------------------------------------------
-
-  function mesh(parts){
-    // parts: {pos:[], normal:[], color:[]} -> buffers ready to draw.
-    return {
-      pos: new Float32Array(parts.pos),
-      normal: parts.normal ? new Float32Array(parts.normal) : null,
-      color: new Float32Array(parts.color),
-      count: parts.pos.length / 3,
-    };
-  }
-
-  function groundMesh(){
-    // One large quad. All the detail is in the fragment shader, so there is no
-    // reason to tessellate it.
-    const far = 1100*YARD, side = 800*YARD, back = 160*YARD;
-    return mesh({pos:[-side,0,-back,  side,0,-back,  side,0,far,
-                      -side,0,-back,  side,0,far,   -side,0,far], color:new Array(18).fill(0)});
-  }
-
-  function sphere(cx, cy, cz, radius, colour, rings, segments){
-    const pos=[], normal=[], color=[];
-    for(let r=0;r<rings;r++){
-      const p0 = Math.PI*r/rings, p1 = Math.PI*(r+1)/rings;
-      for(let s=0;s<segments;s++){
-        const t0 = 2*Math.PI*s/segments, t1 = 2*Math.PI*(s+1)/segments;
-        const corner = function(phi, theta){
-          return [Math.sin(phi)*Math.cos(theta), Math.cos(phi), Math.sin(phi)*Math.sin(theta)];
-        };
-        const a=corner(p0,t0), b=corner(p1,t0), c=corner(p1,t1), d=corner(p0,t1);
-        [a,b,c, a,c,d].forEach(function(n){
-          pos.push(cx+n[0]*radius, cy+n[1]*radius, cz+n[2]*radius);
-          normal.push(n[0], n[1], n[2]);
-          color.push(colour[0], colour[1], colour[2]);
-        });
-      }
-    }
-    return {pos:pos, normal:normal, color:color};
-  }
-
-  function ringDisc(cz, radius, colour, y){
-    // A filled disc for a target green, facing up.
-    const pos=[], normal=[], color=[], steps=44;
-    for(let i=0;i<steps;i++){
-      const a0=2*Math.PI*i/steps, a1=2*Math.PI*(i+1)/steps;
-      [[0,0],[Math.cos(a0),Math.sin(a0)],[Math.cos(a1),Math.sin(a1)]].forEach(function(pt){
-        pos.push(pt[0]*radius, y, cz+pt[1]*radius);
-        normal.push(0,1,0);
-        color.push(colour[0], colour[1], colour[2]);
-      });
-    }
-    return {pos:pos, normal:normal, color:color};
-  }
-
-  function box(x0,y0,z0, x1,y1,z1, colour){
-    const pos=[], normal=[], color=[];
-    const face = function(a,b,c,d,n){
-      [a,b,c, a,c,d].forEach(function(v){
-        pos.push(v[0],v[1],v[2]); normal.push(n[0],n[1],n[2]);
-        color.push(colour[0],colour[1],colour[2]);
-      });
-    };
-    face([x0,y0,z1],[x1,y0,z1],[x1,y1,z1],[x0,y1,z1],[0,0,1]);
-    face([x1,y0,z0],[x0,y0,z0],[x0,y1,z0],[x1,y1,z0],[0,0,-1]);
-    face([x1,y0,z1],[x1,y0,z0],[x1,y1,z0],[x1,y1,z1],[1,0,0]);
-    face([x0,y0,z0],[x0,y0,z1],[x0,y1,z1],[x0,y1,z0],[-1,0,0]);
-    face([x0,y1,z1],[x1,y1,z1],[x1,y1,z0],[x0,y1,z0],[0,1,0]);
-    return {pos:pos, normal:normal, color:color};
-  }
-
-  function join(pieces){
-    const out={pos:[], normal:[], color:[]};
-    pieces.forEach(function(part){
-      out.pos.push.apply(out.pos, part.pos);
-      out.normal.push.apply(out.normal, part.normal);
-      out.color.push.apply(out.color, part.color);
-    });
-    return out;
-  }
-
-  function furnitureMesh(){
-    // Target greens, flagsticks and the 100-yard distance posts, all lit.
-    const parts=[];
-    targets.forEach(function(yards){
-      const z = yards*YARD;
-      parts.push(ringDisc(z, 9.5*YARD, [0.310, 0.510, 0.267], 0.035));
-      parts.push(ringDisc(z, 8.2*YARD, [0.396, 0.612, 0.325], 0.045));
-      parts.push(box(-0.045, 0, z-0.045, 0.045, 2.35, z+0.045, [0.88,0.89,0.86]));   // pole
-      parts.push(box(0.045, 1.85, z-0.02, 0.80, 2.30, z+0.02, [0.784,0.235,0.216])); // flag
-    });
-    markers.forEach(function(yards){
-      const z = yards*YARD;
-      [-1,1].forEach(function(side){
-        const x = side*62*YARD;
-        parts.push(box(x-0.09, 0, z-0.09, x+0.09, 1.5, z+0.09, [0.62,0.64,0.60]));
-        parts.push(box(x-0.55, 1.5, z-0.03, x+0.55, 2.1, z+0.03, [0.90,0.91,0.88]));
-      });
-    });
-    return parts.length ? mesh(join(parts)) : null;
-  }
-
-  function markingsMesh(){
-    // Flat lines on the turf: the yard lines and the centre line.
-    const pos=[], col=[];
-    const line=(a,b,c)=>{ pos.push(a[0],a[1],a[2], b[0],b[1],b[2]);
-                          col.push(c[0],c[1],c[2], c[0],c[1],c[2]); };
-    const wide = 62*YARD;
-    markers.forEach(function(yards){
-      line([-wide,0.03,yards*YARD],[wide,0.03,yards*YARD],[0.48,0.55,0.47]);
-    });
-    line([0,0.03,0],[0,0.03,320*YARD],[0.32,0.40,0.33]);
-    return {pos:new Float32Array(pos), color:new Float32Array(col), count:pos.length/3};
-  }
-
-  function ballMesh(){
-    return mesh(sphere(0, 0, 0, 0.30, [0.965, 0.969, 0.945], 12, 18));
-  }
-
-  function shadowMesh(){
-    // A soft blob under the ball. Cheap, and the thing that stops the ball
-    // looking like it is pasted on top of the picture.
-    const pos=[], normal=[], color=[], steps=28;
-    for(let i=0;i<steps;i++){
-      const a0=2*Math.PI*i/steps, a1=2*Math.PI*(i+1)/steps;
-      pos.push(0,0,0, Math.cos(a0),0,Math.sin(a0), Math.cos(a1),0,Math.sin(a1));
-      normal.push(0,1,0, 0,1,0, 0,1,0);
-      color.push(0.02,0.03,0.02, 0.02,0.03,0.02, 0.02,0.03,0.02);
-    }
-    return mesh({pos:pos, normal:normal, color:color});
-  }
-
-  function build(){
-    programs = {
-      sky:    link(SKY_VERT, SKY_FRAG, ["aClip"]),
-      ground: link(GROUND_VERT, GROUND_FRAG, ["aPos", "aColor"]),
-      solid:  link(SOLID_VERT, SOLID_FRAG, ["aPos", "aNormal", "aColor"]),
-      line:   link(LINE_VERT, LINE_FRAG, ["aPos", "aColor"]),
-    };
-    gl.bindVertexArray(gl.createVertexArray());
-
-    // One oversized triangle covering the screen, for the sky.
-    skyBuffer = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, skyBuffer);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 3,-1, -1,3]), gl.STATIC_DRAW);
-
-    dynamic = {};
-    meshes = {
-      ground: groundMesh(),
-      markings: markingsMesh(),
-      furniture: furnitureMesh(),
-      ball: ballMesh(),
-      shadow: shadowMesh(),
-    };
-
-    gl.enable(gl.DEPTH_TEST);
-    gl.enable(gl.BLEND);
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-    gl.clearColor(SKY_HORIZON[0], SKY_HORIZON[1], SKY_HORIZON[2], 1);
-  }
-
-  function rebuildScenery(){
-    // Targets and markers arrive from the companion, so the furniture cannot
-    // be built until the first status has landed.
-    if(!gl || !programs) return;
-    meshes.markings = markingsMesh();
-    meshes.furniture = furnitureMesh();
-  }
-
-
-  function camera(aspect){
-    let eye, focus, up=[0,1,0], fov=Math.PI/4;
-    if(view==="top"){
-      // Looking straight down at the middle of the range. High enough, and
-      // through a narrow enough lens, that it reads as a plan rather than as a
-      // trapezoid: this view exists to show dispersion, and perspective would
-      // make the far shots look tighter than they were.
-      const mid = 150*YARD;
-      eye=[0, 560, mid]; focus=[0, 0, mid]; up=[0,0,1]; fov=Math.PI/7;
-    }else{
-      // Behind and down-the-line are the same orbiting camera at different
-      // starting points, so dragging works identically in both.
-      focus = [0, 12, 105*YARD];
-      const flat = orbit.dist*Math.cos(orbit.pitch);
-      eye = [focus[0] + Math.sin(orbit.yaw)*flat,
-             focus[1] + orbit.dist*Math.sin(orbit.pitch),
-             focus[2] - Math.cos(orbit.yaw)*flat];
-    }
-    const proj = perspective(fov, aspect, 0.4, 2600);
-    const matrix = multiply(proj, lookAt(eye, focus, up));
-    lastViewProj = matrix;
-    return {matrix: matrix, eye: eye, inverse: invert(matrix)};
-  }
-
-  function invert(m){
-    // Full 4x4 inverse. The sky shader turns clip-space corners back into
-    // world-space directions, which needs it.
-    const inv = new Array(16);
-    inv[0]=m[5]*m[10]*m[15]-m[5]*m[11]*m[14]-m[9]*m[6]*m[15]+m[9]*m[7]*m[14]+m[13]*m[6]*m[11]-m[13]*m[7]*m[10];
-    inv[4]=-m[4]*m[10]*m[15]+m[4]*m[11]*m[14]+m[8]*m[6]*m[15]-m[8]*m[7]*m[14]-m[12]*m[6]*m[11]+m[12]*m[7]*m[10];
-    inv[8]=m[4]*m[9]*m[15]-m[4]*m[11]*m[13]-m[8]*m[5]*m[15]+m[8]*m[7]*m[13]+m[12]*m[5]*m[11]-m[12]*m[7]*m[9];
-    inv[12]=-m[4]*m[9]*m[14]+m[4]*m[10]*m[13]+m[8]*m[5]*m[14]-m[8]*m[6]*m[13]-m[12]*m[5]*m[10]+m[12]*m[6]*m[9];
-    inv[1]=-m[1]*m[10]*m[15]+m[1]*m[11]*m[14]+m[9]*m[2]*m[15]-m[9]*m[3]*m[14]-m[13]*m[2]*m[11]+m[13]*m[3]*m[10];
-    inv[5]=m[0]*m[10]*m[15]-m[0]*m[11]*m[14]-m[8]*m[2]*m[15]+m[8]*m[3]*m[14]+m[12]*m[2]*m[11]-m[12]*m[3]*m[10];
-    inv[9]=-m[0]*m[9]*m[15]+m[0]*m[11]*m[13]+m[8]*m[1]*m[15]-m[8]*m[3]*m[13]-m[12]*m[1]*m[11]+m[12]*m[3]*m[9];
-    inv[13]=m[0]*m[9]*m[14]-m[0]*m[10]*m[13]-m[8]*m[1]*m[14]+m[8]*m[2]*m[13]+m[12]*m[1]*m[10]-m[12]*m[2]*m[9];
-    inv[2]=m[1]*m[6]*m[15]-m[1]*m[7]*m[14]-m[5]*m[2]*m[15]+m[5]*m[3]*m[14]+m[13]*m[2]*m[7]-m[13]*m[3]*m[6];
-    inv[6]=-m[0]*m[6]*m[15]+m[0]*m[7]*m[14]+m[4]*m[2]*m[15]-m[4]*m[3]*m[14]-m[12]*m[2]*m[7]+m[12]*m[3]*m[6];
-    inv[10]=m[0]*m[5]*m[15]-m[0]*m[7]*m[13]-m[4]*m[1]*m[15]+m[4]*m[3]*m[13]+m[12]*m[1]*m[7]-m[12]*m[3]*m[5];
-    inv[14]=-m[0]*m[5]*m[14]+m[0]*m[6]*m[13]+m[4]*m[1]*m[14]-m[4]*m[2]*m[13]-m[12]*m[1]*m[6]+m[12]*m[2]*m[5];
-    inv[3]=-m[1]*m[6]*m[11]+m[1]*m[7]*m[10]+m[5]*m[2]*m[11]-m[5]*m[3]*m[10]-m[9]*m[2]*m[7]+m[9]*m[3]*m[6];
-    inv[7]=m[0]*m[6]*m[11]-m[0]*m[7]*m[10]-m[4]*m[2]*m[11]+m[4]*m[3]*m[10]+m[8]*m[2]*m[7]-m[8]*m[3]*m[6];
-    inv[11]=-m[0]*m[5]*m[11]+m[0]*m[7]*m[9]+m[4]*m[1]*m[11]-m[4]*m[3]*m[9]-m[8]*m[1]*m[7]+m[8]*m[3]*m[5];
-    inv[15]=m[0]*m[5]*m[10]-m[0]*m[6]*m[9]-m[4]*m[1]*m[10]+m[4]*m[2]*m[9]+m[8]*m[1]*m[6]-m[8]*m[2]*m[5];
-    let det = m[0]*inv[0]+m[1]*inv[4]+m[2]*inv[8]+m[3]*inv[12];
-    if(!det) return inv;
-    det = 1.0/det;
-    return inv.map(v=>v*det);
-  }
-
-  function bindMesh(program, m, withNormal){
-    if(!m.buffers){
-      m.buffers = {pos: gl.createBuffer(), color: gl.createBuffer()};
-      gl.bindBuffer(gl.ARRAY_BUFFER, m.buffers.pos);
-      gl.bufferData(gl.ARRAY_BUFFER, m.pos, gl.STATIC_DRAW);
-      gl.bindBuffer(gl.ARRAY_BUFFER, m.buffers.color);
-      gl.bufferData(gl.ARRAY_BUFFER, m.color, gl.STATIC_DRAW);
-      if(m.normal){
-        m.buffers.normal = gl.createBuffer();
-        gl.bindBuffer(gl.ARRAY_BUFFER, m.buffers.normal);
-        gl.bufferData(gl.ARRAY_BUFFER, m.normal, gl.STATIC_DRAW);
-      }
-    }
-    attach(program.attrib.aPos, m.buffers.pos, 3);
-    attach(program.attrib.aColor, m.buffers.color, 3);
-    if(withNormal && m.buffers.normal) attach(program.attrib.aNormal, m.buffers.normal, 3);
-  }
-
-  function attach(location, buffer, size){
-    if(location === undefined || location < 0) return;
-    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-    gl.enableVertexAttribArray(location);
-    gl.vertexAttribPointer(location, size, gl.FLOAT, false, 0, 0);
-  }
-
-  function drawSky(inverseViewProj){
-    const p = programs.sky;
-    gl.useProgram(p.prog);
-    gl.depthMask(false);
-    gl.disable(gl.DEPTH_TEST);
-    attach(p.attrib.aClip, skyBuffer, 2);
-    gl.uniformMatrix4fv(p.uniform.uInverseViewProj, false, new Float32Array(inverseViewProj));
-    gl.uniform3fv(p.uniform.uTop, SKY_TOP);
-    gl.uniform3fv(p.uniform.uHorizon, SKY_HORIZON);
-    gl.uniform3fv(p.uniform.uSun, SUN);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
-    gl.enable(gl.DEPTH_TEST);
-    gl.depthMask(true);
-  }
-
-  function draw(){
-    if(!gl || lost || !programs) return;
-    const w=canvas.width, h=canvas.height;
-    gl.viewport(0,0,w,h);
-    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-
-    const view = camera(w/Math.max(h,1));
-    const vp = new Float32Array(view.matrix);
-    drawSky(view.inverse);
-
-    // Ground.
-    let p = programs.ground;
-    gl.useProgram(p.prog);
-    bindMesh(p, meshes.ground, false);
-    gl.uniformMatrix4fv(p.uniform.uViewProj, false, vp);
-    gl.uniform3fv(p.uniform.uSun, SUN);
-    gl.uniform3fv(p.uniform.uEye, view.eye);
-    gl.drawArrays(gl.TRIANGLES, 0, meshes.ground.count);
-
-    // Greens, flags, posts.
-    p = programs.solid;
-    gl.useProgram(p.prog);
-    gl.uniformMatrix4fv(p.uniform.uViewProj, false, vp);
-    gl.uniform3fv(p.uniform.uSun, SUN);
-    gl.uniform3fv(p.uniform.uEye, view.eye);
-    gl.uniform1f(p.uniform.uAlpha, 1.0);
-    if(meshes.furniture){
-      bindMesh(p, meshes.furniture, true);
-      gl.drawArrays(gl.TRIANGLES, 0, meshes.furniture.count);
-    }
-
-    // Markings, then tracers.
-    p = programs.line;
-    gl.useProgram(p.prog);
-    gl.uniformMatrix4fv(p.uniform.uViewProj, false, vp);
-    gl.uniform3fv(p.uniform.uEye, view.eye);
-    gl.uniform1f(p.uniform.uAlpha, 0.55);
-    bindMesh(p, meshes.markings, false);
-    gl.drawArrays(gl.LINES, 0, meshes.markings.count);
-
-    const traced = shots.filter(s=>s.points && s.points.length>1);
-    let ballAt = null;
-    traced.forEach(function(shot, index){
-      const fresh = index===traced.length-1;
-      let pts = shot.points;
-      if(fresh && animation) pts = pts.slice(0, Math.max(2, animation.upto));
-      if(fresh) ballAt = pts[pts.length-1];
-
-      const pos=[], col=[];
-      const tint = fresh ? [0.855, 0.965, 0.396] : [0.451, 0.573, 0.435];
-      for(let i=1;i<pts.length;i++){
-        pos.push(pts[i-1][2],pts[i-1][1],pts[i-1][0], pts[i][2],pts[i][1],pts[i][0]);
-        col.push(tint[0],tint[1],tint[2], tint[0],tint[1],tint[2]);
-      }
-      uploadDynamic(new Float32Array(pos), new Float32Array(col));
-      attach(p.attrib.aPos, dynamic.pos, 3);
-      attach(p.attrib.aColor, dynamic.color, 3);
-      gl.uniform1f(p.uniform.uAlpha,
-        fresh ? 0.98 : Math.max(0.16, 0.62 - (traced.length-1-index)*0.075));
-      gl.drawArrays(gl.LINES, 0, (pts.length-1)*2);
-    });
-
-    // Where each shot finished: a small mark on the turf.
-    if(traced.length){
-      const pos=[], col=[];
-      shots.forEach(function(shot){
-        const end = shot.points && shot.points.length
-          ? shot.points[shot.points.length-1]
-          : [shot.carryYards*YARD, 0, shot.offlineYards*YARD];
-        const x = shot.points && shot.points.length ? end[2] : end[2];
-        const z = shot.points && shot.points.length ? end[0] : end[0];
-        const r = 0.55;
-        for(let i=0;i<10;i++){
-          const a0=2*Math.PI*i/10, a1=2*Math.PI*(i+1)/10;
-          pos.push(x+Math.cos(a0)*r, 0.06, z+Math.sin(a0)*r,
-                   x+Math.cos(a1)*r, 0.06, z+Math.sin(a1)*r);
-          col.push(0.78,0.86,0.55, 0.78,0.86,0.55);
-        }
-      });
-      uploadDynamic(new Float32Array(pos), new Float32Array(col));
-      attach(p.attrib.aPos, dynamic.pos, 3);
-      attach(p.attrib.aColor, dynamic.color, 3);
-      gl.uniform1f(p.uniform.uAlpha, 0.7);
-      gl.drawArrays(gl.LINES, 0, pos.length/3);
-    }
-
-    // The ball itself, with a shadow beneath it, while a shot is in the air.
-    if(ballAt && animation){
-      drawBall(view, vp, ballAt);
-    }
-  }
-
-  function drawBall(view, vp, at){
-    const x = at[2], y = at[1], z = at[0];
-    const p = programs.solid;
-    gl.useProgram(p.prog);
-    gl.uniformMatrix4fv(p.uniform.uViewProj, false, vp);
-    gl.uniform3fv(p.uniform.uSun, SUN);
-    gl.uniform3fv(p.uniform.uEye, view.eye);
-
-    // Shadow first: it spreads and fades the higher the ball is, the way a
-    // real one does.
-    const spread = 1.0 + Math.min(y, 40) * 0.09;
-    gl.uniform1f(p.uniform.uAlpha, Math.max(0.05, 0.42 - y * 0.008));
-    gl.depthMask(false);
-    bindMesh(p, meshes.shadow, true);
-    drawTranslatedScaled(p, x, 0.05, z, spread * 0.62, 1.0, spread * 0.62,
-                         meshes.shadow.count);
-    gl.depthMask(true);
-
-    gl.uniform1f(p.uniform.uAlpha, 1.0);
-    bindMesh(p, meshes.ball, true);
-    drawTranslatedScaled(p, x, y, z, 1, 1, 1, meshes.ball.count);
-  }
-
-  function drawTranslatedScaled(program, tx, ty, tz, sx, sy, sz, count){
-    // The meshes are built at the origin, so the model transform is folded
-    // into the view-projection rather than kept as a separate uniform.
-    const model = [sx,0,0,0, 0,sy,0,0, 0,0,sz,0, tx,ty,tz,1];
-    const current = program.__vp || null;
-    gl.uniformMatrix4fv(program.uniform.uViewProj, false,
-                        new Float32Array(multiply(lastViewProj, model)));
-    gl.drawArrays(gl.TRIANGLES, 0, count);
-    gl.uniformMatrix4fv(program.uniform.uViewProj, false, new Float32Array(lastViewProj));
-  }
-
-  function uploadDynamic(pos, col){
-    if(!dynamic.pos){ dynamic.pos = gl.createBuffer(); dynamic.color = gl.createBuffer(); }
-    gl.bindBuffer(gl.ARRAY_BUFFER, dynamic.pos);
-    gl.bufferData(gl.ARRAY_BUFFER, pos, gl.DYNAMIC_DRAW);
-    gl.bindBuffer(gl.ARRAY_BUFFER, dynamic.color);
-    gl.bufferData(gl.ARRAY_BUFFER, col, gl.DYNAMIC_DRAW);
-  }
-
-  function frame(now){
-    raf = null;
-    if(animation){
-      // Fractional progress, so the ball takes as long to fly as the shot
-      // actually took. Advancing by a whole point per frame made every shot
-      // last the same two seconds regardless of the club.
-      const dt = lastFrame ? Math.min((now-lastFrame)/1000, 0.1) : 0.016;
-      animation.progress += dt / animation.seconds;
-      animation.upto = Math.max(2, Math.round(animation.total * Math.min(1, animation.progress)));
-      if(animation.progress >= 1) animation = null;
-    }
-    lastFrame = now;
-    draw();
-    if(animation) schedule();
-  }
-
-  function schedule(){
-    if(raf === null && !document.hidden && pane === "range")
-      raf = requestAnimationFrame(frame);
-  }
-
-  function resize(){
-    if(!canvas) return;
-    // Cap the pixel ratio: a 3x Retina panel at full res costs fill rate for
-    // no visible gain on lines this thin.
-    const ratio = Math.min(window.devicePixelRatio || 1, 2);
-    const w = Math.max(1, Math.round(canvas.clientWidth * ratio));
-    const h = Math.max(1, Math.round(canvas.clientHeight * ratio));
-    if(canvas.width !== w || canvas.height !== h){ canvas.width=w; canvas.height=h; }
-    schedule();
-  }
-
-  function start(){
-    canvas = $("rangeCanvas");
-    if(!canvas || gl) return true;
-    try{
-      gl = canvas.getContext("webgl2", {antialias:true, alpha:false, depth:true});
-      if(!gl) throw new Error("WebGL 2 is not available");
-      build();
-    }catch(err){
-      gl = null;
-      fallback(err && err.message);
-      return false;
-    }
-    canvas.addEventListener("webglcontextlost", function(e){
-      e.preventDefault(); lost = true;
-      if(raf){ cancelAnimationFrame(raf); raf=null; }
-    });
-    canvas.addEventListener("webglcontextrestored", function(){
-      // Windows does this on a driver update. Rebuild rather than go black.
-      lost = false; gl = canvas.getContext("webgl2", {antialias:true, alpha:false});
-      try{ build(); rebuildScenery(); schedule(); }catch(e){ fallback(e.message); }
-    });
-    bindPointer();
-    return true;
-  }
-
-  function fallback(reason){
-    const box = $("rangeFallback");
-    if(!box) return;
-    box.classList.remove("hidden");
-    box.innerHTML = "<div><strong>The 3D range cannot run on this computer.</strong><br>" +
-      "Your shots are still measured and their numbers are still shown, on the " +
-      "Shots tab and above.<br><small>" + esc(reason||"no WebGL") + "</small></div>";
-    if(canvas) canvas.style.display = "none";
-  }
-
-  function bindPointer(){
-    canvas.addEventListener("pointerdown", function(e){
-      drag = {x:e.clientX, y:e.clientY};
-      canvas.setPointerCapture(e.pointerId);
-    });
-    canvas.addEventListener("pointermove", function(e){
-      if(!drag) return;
-      orbit.yaw += (e.clientX-drag.x)*0.006;
-      orbit.pitch = Math.max(0.02, Math.min(1.4, orbit.pitch + (e.clientY-drag.y)*0.004));
-      drag = {x:e.clientX, y:e.clientY};
-      schedule();
-    });
-    const stop = function(){ drag=null; };
-    canvas.addEventListener("pointerup", stop);
-    canvas.addEventListener("pointercancel", stop);
-    canvas.addEventListener("wheel", function(e){
-      e.preventDefault();
-      orbit.dist = Math.max(30, Math.min(420, orbit.dist * (1 + e.deltaY*0.0012)));
-      schedule();
-    }, {passive:false});
-    canvas.addEventListener("keydown", function(e){
-      const step = 0.12;
-      if(e.key==="ArrowLeft") orbit.yaw -= step;
-      else if(e.key==="ArrowRight") orbit.yaw += step;
-      else if(e.key==="ArrowUp") orbit.pitch = Math.min(1.4, orbit.pitch+0.06);
-      else if(e.key==="ArrowDown") orbit.pitch = Math.max(0.02, orbit.pitch-0.06);
-      else if(e.key==="+"||e.key==="=") orbit.dist = Math.max(30, orbit.dist*0.9);
-      else if(e.key==="-") orbit.dist = Math.min(420, orbit.dist*1.1);
-      else return;
-      e.preventDefault(); schedule();
-    });
-  }
-
-  function setView(name){
-    view = name;
-    // Behind is deliberately off to one side. From directly behind, the apex
-    // and the landing project to nearly the same height on screen and every
-    // shot reads as a vertical line -- the descent is real but invisible.
-    // A three-quarter view gives the arc its horizontal extent back.
-    // Down the line is the golfer's own view, where near-vertical is honest.
-    if(VIEWS[name]) orbit = Object.assign({}, VIEWS[name]);
-    schedule();
-  }
-
-  function apply(data){
-    const previous = shots.length ? shots[shots.length-1].id : 0;
-    shots = data.shots || []; byClub = data.byClub || [];
-    targets = data.targets || []; markers = data.markers || [];
-    count = data.count || 0;
-    rebuildScenery();
-
-    const newest = shots.length ? shots[shots.length-1] : null;
-    if(newest && newest.id !== previous && newest.points && newest.points.length > 1){
-      animation = reduced ? null
-        : {upto: 2, progress: 0, total: newest.points.length,
-           seconds: Math.max(0.8, newest.flightSeconds || 3)};
-      lastFrame = 0;
-    }
-    renderHud(newest);
-    renderClubs();
-    schedule();
-  }
-
-  function renderHud(shot){
-    const one = function(id, value){ const el=$(id); if(el) el.textContent=value; };
-    if(!shot){
-      one("hudCarry","--"); one("hudTotal","--"); one("hudApex","--");
-      one("hudOffline","--");
-      const club=$("hudClub"); if(club) club.textContent="";
-    }else{
-      one("hudCarry", Math.round(shot.carryYards));
-      one("hudTotal", Math.round(shot.totalYards)+" yd");
-      one("hudApex", Math.round(shot.apexFeet)+" ft");
-      const off = Math.round(shot.offlineYards);
-      one("hudOffline", off===0 ? "straight" :
-        Math.abs(off)+" yd "+(off>0?"right":"left"));
-      const club=$("hudClub"); if(club) club.textContent = shot.club || "";
-    }
-    const c=$("rangeCount");
-    if(c) c.textContent = count ? count+(count===1?" shot":" shots") : "";
-  }
-
-  function renderClubs(){
-    const host=$("rangeClubs");
-    if(!host) return;
-    if(!byClub.length){
-      host.innerHTML='<div class="empty">Hit a ball and it will appear here.</div>';
-      return;
-    }
-    host.innerHTML = byClub.map(function(row){
-      return '<div class="rangeclub"><span class="rcname">'+esc(row.club)+'</span>'+
-        '<span class="rcstat"><b>'+Math.round(row.carryAvg)+'</b> yd avg</span>'+
-        '<span class="rcstat">best <b>'+Math.round(row.carryBest)+'</b></span>'+
-        '<span class="rcstat">&plusmn;'+Math.round(row.offlineSigma)+' yd</span>'+
-        '<span class="rcstat">'+row.shots+'</span></div>';
-    }).join("");
-  }
-
-  return {start:start, apply:apply, resize:resize, setView:setView, schedule:schedule};
-})();
-
-async function refreshRange(){
-  if(pane !== "range") return;
-  try{ RANGE.apply(await api("/api/range")); }catch(e){}
+function camHint(text){
+  $("camHint").textContent=text||"";
+  $("camHint").style.display=text?"":"none";
 }
 
-function closeViewMenu(){
-  $("viewMenu").classList.add("hidden");
-  $("viewToggle").setAttribute("aria-expanded","false");
+function camMark(){
+  document.querySelectorAll("[data-cam]").forEach(b=>
+    b.classList.toggle("on", Number(b.dataset.cam)===CAM.camera));
 }
-$("viewToggle").addEventListener("click", function(event){
-  event.stopPropagation();
-  const menu=$("viewMenu"), opening=menu.classList.contains("hidden");
-  menu.classList.toggle("hidden", !opening);
-  $("viewToggle").setAttribute("aria-expanded", opening ? "true" : "false");
-});
-// Anywhere else, or Escape, puts it away again.
-document.addEventListener("click", function(event){
-  if(!event.target.closest || !event.target.closest(".views")) closeViewMenu();
-});
-document.addEventListener("keydown", function(event){
-  if(event.key==="Escape") closeViewMenu();
-});
 
-document.querySelectorAll(".viewbtn[data-view]").forEach(function(button){
-  button.addEventListener("click", function(){
-    document.querySelectorAll(".viewbtn[data-view]").forEach(b=>b.classList.remove("on"));
-    button.classList.add("on");
-    RANGE.setView(button.dataset.view);
-    closeViewMenu();
+function camResetMeters(){
+  CAM.sharp=0; CAM.best=0;
+  $("camSharp").textContent="–"; $("camBright").textContent="–"; $("camFps").textContent="–";
+  $("camSharpBar").style.width="0"; $("camSharpBest").style.display="none";
+  $("camAdvice").textContent="";
+}
+
+async function camOpen(number){
+  const seq=++CAM.seq;
+  const switching=CAM.camera!==number;
+  CAM.camera=number; CAM.failed=false;
+  if(switching){ CAM.frame=0; camResetMeters(); }
+  camMark();
+  camHint(CAM.frame ? "" : "Opening camera "+number+"… PiTrac takes a few seconds to start it.");
+  try{
+    await api("/api/camera-view",{camera:number});
+  }catch(error){
+    if(seq===CAM.seq) camFail(error.message);
+    return;
+  }
+  if(seq===CAM.seq) camLoop();
+}
+
+function camFail(message){
+  CAM.failed=true;
+  camHint((message||"The camera could not be shown.")+" Choose the camera again to retry.");
+}
+
+function camRelease(){
+  CAM.seq++;
+  api("/api/camera-view",{camera:null}).catch(()=>{});
+}
+
+async function camLoop(){
+  if(CAM.looping) return;
+  CAM.looping=true;
+  try{
+    while(camShowing()){
+      const started=Date.now();
+      try{ await camTick(); }
+      catch(error){ camHint("Waiting for Easy-Connect…"); }
+      await new Promise(r=>setTimeout(r, Math.max(15, 70-(Date.now()-started))));
+    }
+  }finally{ CAM.looping=false; }
+}
+
+async function camTick(){
+  const wanted=CAM.camera, seq=CAM.seq;
+  const response=await fetch("/api/camera-frame?after="+CAM.frame, apiOptions());
+  if(seq!==CAM.seq || wanted!==CAM.camera) return;
+  const type=response.headers.get("Content-Type")||"";
+  if(type.indexOf("image/jpeg")===0){
+    if(Number(response.headers.get("X-Camera-Number"))!==wanted) return;
+    const frame=Number(response.headers.get("X-Camera-Frame"))||CAM.frame+1;
+    const bitmap=await createImageBitmap(await response.blob());
+    if(seq!==CAM.seq) return;
+    CAM.frame=frame;
+    camDraw(bitmap);
+    $("camFps").textContent=response.headers.get("X-Camera-Fps")||"–";
+    camHint("");
+    return;
+  }
+  const info=await response.json().catch(()=>({}));
+  if(info.camera && info.camera!==wanted) return;
+  if(info.state==="failed") camFail(info.error);
+  else if(info.state==="stopped") await camOpen(wanted);   // it closed while nobody looked
+  else if(info.state==="opening" && !CAM.frame)
+    camHint("Opening camera "+wanted+"… PiTrac takes a few seconds to start it.");
+}
+
+//: Sharpness is the spread of a Laplacian over the middle of the picture:
+//: edges in focus are steep, so they spread it widely. The number means
+//: nothing on its own -- it depends on what is in view -- which is why it is
+//: shown against the best this camera has reached since it was opened.
+function camDraw(bitmap){
+  const canvas=$("camCanvas");
+  if(canvas.width!==bitmap.width || canvas.height!==bitmap.height){
+    canvas.width=bitmap.width; canvas.height=bitmap.height;
+  }
+  const ctx=canvas.getContext("2d", {willReadFrequently:true});
+  ctx.drawImage(bitmap,0,0);
+  if(bitmap.close) bitmap.close();
+  const w=Math.floor(canvas.width/2), h=Math.floor(canvas.height/2);
+  const x0=Math.floor(canvas.width/4), y0=Math.floor(canvas.height/4);
+  const px=ctx.getImageData(x0,y0,w,h).data;
+  const grey=new Float32Array(w*h);
+  let total=0;
+  for(let i=0,j=0;i<grey.length;i++,j+=4){
+    const v=0.299*px[j]+0.587*px[j+1]+0.114*px[j+2];
+    grey[i]=v; total+=v;
+  }
+  let sum=0, sumSq=0, n=0;
+  for(let y=1;y<h-1;y++){
+    for(let x=1;x<w-1;x++){
+      const i=y*w+x;
+      const lap=grey[i-1]+grey[i+1]+grey[i-w]+grey[i+w]-4*grey[i];
+      sum+=lap; sumSq+=lap*lap; n++;
+    }
+  }
+  const variance=n ? sumSq/n-(sum/n)*(sum/n) : 0;
+  const brightness=total/grey.length;
+  // JPEG noise makes single frames jumpy; a short average steadies the number.
+  CAM.sharp=CAM.sharp ? CAM.sharp*0.6+variance*0.4 : variance;
+  CAM.best=Math.max(CAM.best, CAM.sharp);
+  // Badly out of focus it reads 1 or 2, where whole numbers are too coarse
+  // to see the turn of a lens help or hurt.
+  $("camSharp").textContent=CAM.sharp<10 ? CAM.sharp.toFixed(1) : Math.round(CAM.sharp).toLocaleString();
+  $("camSharpBar").style.width=(CAM.best ? Math.min(100, 100*CAM.sharp/CAM.best) : 0)+"%";
+  const mark=$("camSharpBest"); mark.style.display=""; mark.style.left="calc(100% - 2px)";
+  $("camBright").textContent=Math.round(100*brightness/255)+"%";
+  $("camAdvice").textContent=camAdvice(brightness, CAM.camera);
+}
+
+function camAdvice(brightness, number){
+  if(brightness<8) return "Almost no light is reaching camera "+number+". Check for a lens cap "
+    + "or anything covering it. A lens with an infrared filter sees only the strobe, so it looks "
+    + "black in ordinary room light.";
+  if(brightness>235) return "Camera "+number+" is washed out. This is PiTrac's measuring exposure, "
+    + "made for the strobe; strong daylight or a lamp aimed at the camera will swamp it.";
+  return "";
+}
+
+// --- calibration -------------------------------------------------------
+//
+// PiTrac's three steps (calibration.py), read once a second and a half while
+// the Cameras tab is open. Everything shown comes from PiTrac and is escaped.
+
+const CAL={data:null, busy:"", note:"", noteBad:false, noteFor:"", asking:false};
+
+async function calRefresh(){
+  // One question at a time: while PiTrac is slow to answer, asking again
+  // every second and a half only queues more work for it.
+  if(pane!=="cameras" || document.hidden || CAL.asking) return;
+  CAL.asking=true;
+  try{ CAL.data=await api("/api/calibration-status"); }
+  catch(error){ CAL.data={available:false, message:error.message}; }
+  finally{ CAL.asking=false; }
+  renderCal();
+}
+
+async function calDo(action, camera, extra){
+  if(CAL.busy) return;
+  CAL.busy=action+(camera||""); CAL.note=""; CAL.noteBad=false;
+  CAL.noteFor = /strobe|measuring/.test(action) ? "strobe" : (/lens/.test(action) ? "lens" : "ball");
+  renderCal();
+  try{
+    if(action==="lens") camOpen(Number(camera));
+    if(action==="ball" || action==="check-ball") camLetGo("Camera released for PiTrac's ball calibration.");
+    const result=await api("/api/calibration", Object.assign({action:action, camera:camera}, extra||{}));
+    if(action==="check-ball") CAL.note = result.found
+      ? "PiTrac found the ball for camera "+camera+(result.position
+          ? ", "+result.position.forwardCm+" cm in front of it and "+result.position.belowCm+" cm below"
+            + (result.seen ? " (seen "+result.seen+" times)" : "")
+          : "")+"."
+      : "PiTrac did not find a ball for camera "+camera+". Check it is on the right spot, in the "
+        + "live view, and well lit.";
+    if(action==="measure-strobe") CAL.note = result.text || ("The strobe LEDs drew "+result.current+" A.");
+    CAL.noteBad = (action==="check-ball" && !result.found) || (action==="measure-strobe" && result.ok===false);
+  }catch(error){
+    CAL.note=(camera ? "Camera "+camera+": " : "")+error.message; CAL.noteBad=true;
+  }finally{
+    CAL.busy="";
+    calRefresh();
+  }
+}
+
+function camLetGo(why){
+  CAM.seq++; CAM.camera=0; CAM.frame=0; camMark(); camResetMeters(); camHint(why);
+}
+
+function calChip(done, bad, running, words){
+  const cls = running ? "" : (bad ? "bad" : (done ? "done" : ""));
+  return `<span class="calchip ${cls}">${esc(words)}</span>`;
+}
+
+function calPct(value){ return Math.round(100*(Number(value)||0)); }
+
+function calBar(label, value, target){
+  const share = target ? Math.min(100, 100*(Number(value)||0)/target) : 0;
+  return `<div><span>${esc(label)}</span><div class="cambar"><em style="width:${share}%"></em></div></div>`;
+}
+
+function renderLensRun(run){
+  const req=run.requirements||{};
+  const bins=req.bins||{};
+  const binTarget=req.bin_target||3;
+  const sizes=["small","medium","large"].map(k=>(bins[k]||0)+"/"+binTarget+" "+({small:"far",medium:"middle",large:"near"})[k]).join(" · ");
+  return `<div class="calrun">
+    <div>${esc(run.message||"")}</div>
+    ${run.hint?`<div class="hint">${esc(run.hint)}</div>`:""}
+    <div>Pictures ${esc(run.images_captured||0)} of ${esc(run.target_images||40)} · distances ${esc(sizes)}</div>
+    <div class="calbars">
+      ${calBar("Picture covered "+calPct(req.coverage)+"% of "+calPct(req.coverage_target)+"%", req.coverage, req.coverage_target)}
+      ${calBar("Tilted "+calPct(req.tilt)+"% of "+calPct(req.tilt_target)+"%", req.tilt, req.tilt_target)}
+      ${calBar("Progress "+esc(run.progress||0)+"%", run.progress||0, 100)}
+    </div></div>`;
+}
+
+function renderCal(){
+  const host=$("calSteps"), data=CAL.data;
+  if(!data || !data.available){
+    $("calMeasuring").innerHTML="";
+    host.className="empty"; host.textContent=(data&&data.message)||"Checking PiTrac…"; return;
+  }
+  host.className="";
+  const busy=!!CAL.busy || !!data.quiet;
+  const dis=(extra)=>(busy||extra)?" disabled":"";
+  $("calMeasuring").innerHTML = data.quiet
+    ? `<div class="calstep"><h4>PiTrac is busy</h4><p>${esc(data.quiet)}</p></div>`
+    : data.measuring
+    ? `<div class="calstep"><h4>PiTrac is measuring shots
+         <button class="quiet" data-cal="stop-measuring"${dis()}>Stop PiTrac</button></h4>
+       <p>Calibration needs PiTrac stopped. Start it again from its dashboard when you are done.</p></div>`
+    : "";
+
+  const strobe=data.strobe, sr=strobe.run||{}, v=strobe.verdict||{};
+  const strobeRunning=sr.state==="calibrating";
+  let strobeWords = strobeRunning ? "Calibrating "+(sr.progress||0)+"%"
+    : (strobe.calibrated ? "Calibrated" : (v.ok===false ? "LEDs not powered" : "Needs calibration"));
+  let strobeHtml=`<div class="calstep"><h4>1 · Strobe ${calChip(strobe.calibrated, v.ok===false || sr.state==="failed", strobeRunning, strobeWords)}</h4>
+    <p>Sets the current through the strobe LEDs so they flash bright without being overdriven. It is
+      measured on the V3 board; the cameras and the infrared filter play no part. Takes under a minute,
+      and the strobe flashes.</p>`;
+  if(strobeRunning) strobeHtml+=`<div class="calrun">${esc(sr.message||"")}</div>`;
+  if(sr.state==="failed" || sr.state==="error") strobeHtml+=`<div class="calbad">${esc(sr.message||"Strobe calibration failed.")}</div>`;
+  if(v.ok===false && v.text) strobeHtml+=`<div class="calbad">${esc(v.text)}</div>`;
+  if(v.ok===true) strobeHtml+=`<div class="calrun">The LEDs draw ${esc(v.current)} A of ${esc(v.target)} A.</div>`;
+  strobeHtml+=`<div class="calcam"><b>LEDs</b>
+      <select id="calLed"${dis(strobeRunning)}>
+        <option value="v3"${strobe.ledType==="v3"?" selected":""}>V3 LED board (10 A)</option>
+        <option value="legacy"${strobe.ledType==="legacy"?" selected":""}>Legacy 100 W LED (9 A)</option></select>
+      <div class="acts">
+        <button class="quiet" data-cal="measure-strobe"${dis(strobeRunning || !strobe.safe)}>Check the strobe</button>
+        <button data-cal="strobe"${dis(strobeRunning)}>${strobe.calibrated?"Calibrate again":"Calibrate the strobe"}</button>
+      </div></div></div>`;
+
+  let lensHtml=`<div class="calstep"><h4>2 · Lens ${calChip(
+      data.cameras.camera1.lens.calibrated && data.cameras.camera2.lens.calibrated, false, false,
+      [1,2].filter(n=>data.cameras["camera"+n].lens.calibrated).length+" of 2 done")}</h4>
+    <p>Needs PiTrac's pattern, printed at 100% so one square measures 23 mm, mounted flat on stiff
+      board. Hold it in front of the camera and move it slowly: across the whole picture, near and far,
+      and tilted. PiTrac takes a picture every two seconds; green on the view above marks where the
+      board has been. <strong>Camera 2: take its infrared filter off first.</strong></p>`;
+  [1,2].forEach(n=>{
+    const lens=data.cameras["camera"+n].lens, run=lens.run||{};
+    const failed=run.status==="failed"||run.status==="error";
+    lensHtml+=`<div class="calcam"><b>Camera ${n}</b>
+      ${calChip(lens.calibrated, failed, lens.running, lens.running?"Capturing":(lens.calibrated?"Calibrated":(failed?"Failed":"Not yet")))}
+      <div class="acts">${lens.running
+        ? `<button class="quiet" data-cal="stop-lens" data-camera="${esc(n)}"${dis()}>Stop</button>`
+        : `<button data-cal="lens" data-camera="${esc(n)}"${dis(data.measuring)}>${lens.calibrated?"Calibrate again":"Calibrate camera "+n}</button>`}</div>
+      ${lens.running ? renderLensRun(run) : ""}
+      ${!lens.running && (failed || run.status==="completed") && run.message ? `<div class="calrun${failed?" calbad":""}">${esc(run.message)}${
+        failed && lens.calibrated ? " This try was not saved; the earlier calibration is still in use." : ""}</div>` : ""}
+    </div>`;
   });
-});
-$("simCheck").addEventListener("click", e=>doAction("check", e.target));
-$("simTest").addEventListener("click", e=>doAction("test", e.target));
-$("rangeClear").addEventListener("click", e=>run(e.target, async()=>{
-  RANGE.apply(await api("/api/range-clear",{}));
-}));
-$("rangeDemo").addEventListener("click", e=>run(e.target, async()=>{
-  await api("/api/range-demo",{});
-  await refreshRange();
-}));
-window.addEventListener("resize", function(){
-  clearTimeout(window.__rangeResize);
-  window.__rangeResize = setTimeout(()=>RANGE.resize(), 120);
-});
-document.addEventListener("visibilitychange", ()=>{ if(!document.hidden) RANGE.schedule(); });
+  lensHtml+="</div>";
 
+  let ballHtml=`<div class="calstep"><h4>3 · Ball position ${calChip(
+      data.cameras.camera1.position.calibrated && data.cameras.camera2.position.calibrated, false, false,
+      [1,2].filter(n=>data.cameras["camera"+n].position.calibrated).length+" of 2 done")}</h4>
+    <p>Needs PiTrac's calibration rig in front of the enclosure, and the infrared filter back on
+      camera 2. Camera 1: one ball on the floor at the Ball 1 spot. Camera 2: one ball at the Ball 2
+      spot on the rig, in mid-air. Check the ball first (PiTrac looks for 30 seconds); calibrating takes up to a minute for camera 1
+      and two for camera 2. Camera 2 sees the ball by the strobe's light, so it waits for a
+      calibrated strobe; camera 1 does not.</p>`;
+  [1,2].forEach(n=>{
+    const pos=data.cameras["camera"+n].position, run=pos.run||{}, result=pos.result;
+    const failed=(result && result.ok===false) || run.status==="failed" || run.status==="error";
+    ballHtml+=`<div class="calcam"><b>Camera ${n}</b>
+      ${calChip(pos.calibrated, failed, pos.running, pos.running?(run.status==="checking_ball"?"Looking for the ball":"Calibrating"):(pos.calibrated?"Calibrated":(failed?"Failed":"Not yet")))}
+      <div class="acts">${pos.running
+        ? `<button class="quiet" data-cal="stop-ball" data-camera="${esc(n)}"${dis()}>Stop</button>`
+        : `<button class="quiet" data-cal="check-ball" data-camera="${esc(n)}"${dis(data.measuring)}>Check the ball</button>
+           <button data-cal="ball" data-camera="${esc(n)}"${dis(data.measuring || (n===2 && !strobe.calibrated))}>${pos.calibrated?"Calibrate again":"Calibrate camera "+n}</button>`}</div>
+      ${pos.running && run.message ? `<div class="calrun">${esc(run.message)}</div>` : ""}
+      ${!pos.running && result && result.message ? `<div class="calrun${result.ok?"":" calbad"}">${esc(result.message)}</div>` : ""}
+    </div>`;
+  });
+  ballHtml+="</div>";
+
+  // A message belongs to the step that produced it, not the top of the list.
+  const note = CAL.note ? `<div class="${CAL.noteBad?"calbad":"calrun"}">${esc(CAL.note)}</div>` : "";
+  const withNote = (html, step) => CAL.noteFor===step && note ? html.replace(/<\/div>$/, note+"</div>") : html;
+  const html = withNote(strobeHtml,"strobe") + withNote(lensHtml,"lens") + withNote(ballHtml,"ball");
+  if(!changed(host, html)) return;
+  host.innerHTML = html;
+}
+
+document.addEventListener("click", function(event){
+  const button = event.target.closest && event.target.closest("#calSteps [data-cal], #calMeasuring [data-cal]");
+  if(!button || button.disabled) return;
+  const action=button.dataset.cal, camera=button.dataset.camera ? Number(button.dataset.camera) : undefined;
+  if(action==="strobe"){
+    const led=$("calLed") ? $("calLed").value : "v3";
+    if(!confirm("Calibrate the strobe for the "+(led==="v3"?"V3 LED board (10 A)":"legacy 100 W LED (9 A)")+"?\n\nThe strobe will flash for under a minute. Do not look straight into it.")) return;
+    calDo("strobe", undefined, {ledType: led});
+    return;
+  }
+  if(action==="stop-measuring" && !confirm("Stop PiTrac measuring shots so it can be calibrated?")) return;
+  calDo(action, camera);
+});
+setInterval(calRefresh, 1500);
+
+document.querySelectorAll("[data-cam]").forEach(button=>
+  button.addEventListener("click",()=>camOpen(Number(button.dataset.cam))));
+$("camResetBest").addEventListener("click", camResetMeters);
+document.addEventListener("visibilitychange",()=>{
+  if(pane!=="cameras" || !CAM.camera || CAM.failed) return;
+  if(document.hidden) camRelease(); else camOpen(CAM.camera);
+});
+
+/*__RANGE_SCRIPT__*/
 // --- shots ---------------------------------------------------------------
 
 const CLUBS=["Driver","3 wood","5 wood","3 hybrid","4 hybrid","3 iron","4 iron","5 iron",
   "6 iron","7 iron","8 iron","9 iron","Pitching wedge","Gap wedge","Sand wedge","Lob wedge",
   "Putter"];
-let clubReady=false, camerasAsked=false;
+let clubReady=false, cameraDevice=null;
 
 function fillClubs(current){
   const select=$("club");
@@ -2319,7 +2168,9 @@ function fillClubs(current){
 function renderShots(log){
   if(!log) return;
   fillClubs(log.club);
-  $("clubNote").textContent = log.club
+  $("clubNote").textContent = isLocal(status)
+    ? "Choose the club you are about to hit. Putter also switches PiTrac to measuring putts, from the next ball you place."
+    : log.club
     ? "Your simulator sets this automatically when you change club."
     : "Your simulator will set this when you change club, or choose it here.";
 
@@ -2344,18 +2195,37 @@ function renderShots(log){
   renderRecent(log);
 }
 
+// What became of a shot, in the simulator's own terms. "Sent" is what is known
+// when nothing was said back, and no more than that.
+function outcomeText(s){
+  switch(s.outcome){
+    case "played": return s.simCarry==null ? "Played" : "Played, "+Math.round(s.simCarry)+" yd";
+    case "accepted": return "Taken";
+    case "unknown": return "Sent, no answer";
+    case "rejected": return "Refused";
+    case "undelivered": return "Not sent";
+    case "local": return "";
+  }
+  return s.delivered===false ? "Not sent" : s.delivered ? "Sent" : "";
+}
+
 function renderRecent(log){
   const recent=log.recent||[];
+  const played=recent.some(s=>outcomeText(s));
   if(!changed($("recent"), JSON.stringify(recent))) return;
   $("recent").className = recent.length ? "scroller" : "empty";
   $("recent").innerHTML = recent.length ? `<table class="shot">
     <thead><tr><th>Time</th><th>Club</th><th class="num">Speed</th><th class="num">Launch</th>
-      <th class="num">Spin</th></tr></thead>
-    <tbody>${recent.map(s=>`<tr class="${s.delivered?"":"lost"}">
+      <th class="num">Direction</th><th class="num">Spin</th><th class="num">Carry</th>${
+      played?"<th>Simulator</th>":""}</tr></thead>
+    <tbody>${recent.map(s=>`<tr class="${esc(s.delivered===false?"lost":"")}">
       <td>${esc(s.timeText)}</td><td>${esc(s.club||"-")}</td>
       <td class="num">${s.speed==null?"-":s.speed}</td>
       <td class="num">${s.launch==null?"-":s.launch}</td>
-      <td class="num">${s.backSpin==null?"-":s.backSpin}</td></tr>`).join("")}
+      <td class="num">${s.direction==null?"-":s.direction===0?"0":Math.abs(s.direction)+(s.direction>0?" R":" L")}</td>
+      <td class="num">${s.backSpin==null?"-":s.backSpin}</td>
+      <td class="num">${s.carry==null?"-":Math.round(s.carry)+" yd"}</td>${
+      played?"<td>"+esc(outcomeText(s))+"</td>":""}</tr>`).join("")}
     </tbody></table>` : "Shots appear here as you hit them.";
 }
 
@@ -2381,9 +2251,7 @@ function renderImages(enclosure){
     return;
   }
   // The pictures are served by PiTrac itself; nothing is copied to this computer.
-  // Deliberately not lazy: these tiles are built while the tab is still hidden,
-  // and a lazy image in a display:none subtree is deferred and never retried
-  // once the tab is shown. There are at most a dozen, and they are small.
+  // Build tiles only while the shot history is visible.
   host.className="shotgrid";
   host.innerHTML=images.map(image=>{
     const url=base+image.url;
@@ -2394,10 +2262,14 @@ function renderImages(enclosure){
 }
 
 async function loadCameras(){
-  if(camerasAsked) return;
-  camerasAsked=true;
+  const id=status.link && status.link.connected && status.activeDeviceId;
+  if(!id){ cameraDevice=null; $("cameras").textContent="Connect PiTrac to inspect the cameras."; return; }
+  if(cameraDevice===id) return;
+  cameraDevice=id;
+  $("cameras").textContent="Checking…";
   try{
     const data=await api("/api/cameras",{});
+    if(cameraDevice!==id) return;
     if(!data.available){ $("cameras").className="empty";
       $("cameras").textContent=data.message||"Not available."; return; }
     const found=(data.cameras||[]).length;
@@ -2409,8 +2281,8 @@ async function loadCameras(){
     $("cameras").innerHTML=rows.map(([k,v])=>
       `<div class="camrow"><span>${esc(k)}</span><span>${esc(v)}</span></div>`).join("")+
       `<div class="clubnote" style="margin-top:12px">Shot images and calibration are on the
-       PiTrac tab. PiTrac measures the ball with still images and does not record swing video.</div>`;
-  }catch(error){ $("cameras").className="empty"; $("cameras").textContent="Could not ask PiTrac."; }
+       Launch monitor dashboard. PiTrac measures the ball with still images and does not record swing video.</div>`;
+  }catch(error){ if(cameraDevice!==id) return; $("cameras").className="empty"; $("cameras").textContent="Could not ask PiTrac."; }
 }
 
 $("clearShots").addEventListener("click",e=>run(e.target, async()=>{
@@ -2429,6 +2301,9 @@ const OWNER_TOKEN_CACHE_MS=25*60*1000;
 async function ensureOwnerToken(){
   if(ownerTokenDeviceId!==status.activeDeviceId){ ownerToken=""; ownerTokenDeviceId=status.activeDeviceId; }
   if(ownerToken && Date.now()-ownerTokenAt<OWNER_TOKEN_CACHE_MS) return ownerToken;
+  // A refusal is not retried on every 3-second render; a minute is plenty.
+  if(!ownerToken && Date.now()-ownerTokenAt<60*1000) return ownerToken;
+  ownerTokenAt=Date.now();
   try{
     const result=await api("/api/enclosure",{command:"issueOwnerToken"});
     ownerToken=result.token||"";
@@ -2450,15 +2325,17 @@ async function openSetupFrame(){
   }
   const token=await ensureOwnerToken();
   const base="http://"+address+(port===80?"":":"+port);
+  // Keyed by the address, not the token in it: a renewed token changed the
+  // URL, and the frame reloaded under whatever was being typed into it.
   frameInto("setupFrame","setupHint", token?base+"?ownerToken="+encodeURIComponent(token):base,
-    "Connect to PiTrac to change its settings.");
+    "Connect to PiTrac to change its settings.", base);
 }
 
 function loadFrames(){
   if(!status) return;
   // Load a frame the first time its tab is opened, so the enclosure is not
   // serving two extra pages to a window nobody has looked at.
-  if(pane==="shots") loadCameras();
+
   if(pane==="pitrac"){
     const url=status.dashboardUrl;
     frameInto("pitracFrame","pitracHint",url,
@@ -2467,21 +2344,44 @@ function loadFrames(){
   if(pane==="setup") openSetupFrame();
 }
 
-function frameInto(frameId, hintId, url, emptyText){
+function frameInto(frameId, hintId, url, emptyText, key){
   const frame=$(frameId), hint=$(hintId);
   if(!url){ frame.style.display="none"; hint.style.display=""; hint.textContent=emptyText; return; }
   hint.style.display="none"; frame.style.display="";
-  if(frame.dataset.src!==url){ frame.dataset.src=url; frame.src=url; }
+  const same=key||url;
+  if(frame.dataset.src!==same){ frame.dataset.src=same; frame.src=url; }
+}
+
+// A frame left loaded after its tab is closed goes on polling the enclosure:
+// the setup page asks for PiTrac's status every few seconds, and each answer
+// costs the Pi a round of system checks, for the rest of the session.
+function unloadHiddenFrames(){
+  [["pitracFrame","pitrac"],["setupFrame","setup"]].forEach(([id,owner])=>{
+    const frame=$(id);
+    if(pane!==owner && frame.dataset.src){
+      // A fresh empty frame in its place: no navigation, nothing for the
+      // page's security policy to judge, and the old page is gone.
+      frame.removeAttribute("src");
+      const empty=frame.cloneNode(false);
+      delete empty.dataset.src;
+      frame.replaceWith(empty);
+    }
+  });
 }
 
 async function refresh(){
-  try{ render(await api("/api/status")); }
+  const sequence=++refreshSequence;
+  statusReads++;
+  try{ const data=await api("/api/status"); if(sequence===refreshSequence) render(data); }
   catch(error){
+    if(sequence!==refreshSequence) return;
+    document.body.classList.remove("starting");
+    logDiagnostic("Desktop status", error.message);
     $("dot").className="dot bad";
-    $("head").textContent="Easy-Connect has stopped";
-    $("sub").textContent="You can close this window.";
+    $("head").textContent="Reconnecting to Easy-Connect";
+    $("sub").textContent="If this persists, reopen the app.";
     $("why").textContent="";
-  }
+  }finally{ statusReads--; }
 }
 // Release smoke tests add this query parameter to the exact packaged app.
 // These are ordinary product routes called through the same helper and
@@ -2499,10 +2399,10 @@ async function runPageSmoke(){
 }
 runPageSmoke();
 refresh();
-setInterval(()=>{ if(!busy && !asking()) refresh(); }, 3000);
+setInterval(()=>{ if(!statusReads && !busy && !asking() && !document.hidden) refresh(); }, 3000);
 // The range polls faster than the rest of the app, because a shot landing
 // three seconds after it was hit does not feel like it belongs to the swing.
-setInterval(()=>{ if(!busy && pane==="range" && !document.hidden) refreshRange(); }, 900);
+setInterval(()=>{ if(!busy && pane==="range" && !document.hidden) refreshRange(); }, 400);
 </script>
 </body>
 </html>
@@ -2514,14 +2414,43 @@ setInterval(()=>{ if(!busy && pane==="range" && !document.hidden) refreshRange()
 def _fill_error_codes(page: str) -> str:
     import json
 
-    from ..common.errors import LINK_DEVICE_MISMATCH, LINK_DEVICE_REPLACED, PAIR_NOT_ACCEPTING
+    from ..common.countries import COUNTRIES
+    from ..common.errors import (
+        LINK_DEVICE_MISMATCH,
+        LINK_DEVICE_REPLACED,
+        LINK_BUSY,
+        LINK_TAKEN_OVER,
+        LINK_VERSION_MISMATCH,
+        NET_WRONG_PASSWORD,
+        PAIR_NOT_ACCEPTING,
+    )
 
     return page.replace(
         "__STALE_PI_CODES_JSON__",
         json.dumps([LINK_DEVICE_MISMATCH.code, LINK_DEVICE_REPLACED.code]),
     ).replace(
+        "__WRONG_PASSWORD_CODE_JSON__", json.dumps(NET_WRONG_PASSWORD.code)
+    ).replace(
+        "__COUNTRIES_JSON__", json.dumps(COUNTRIES)
+    ).replace(
         "__PAIR_NOT_ACCEPTING_CODE_JSON__", json.dumps(PAIR_NOT_ACCEPTING.code)
+    ).replace(
+        "__ELSEWHERE_CODES_JSON__", json.dumps([LINK_BUSY.code, LINK_TAKEN_OVER.code])
+    ).replace(
+        "__VERSION_MISMATCH_CODE_JSON__", json.dumps(LINK_VERSION_MISMATCH.code)
     )
 
 
-PAGE = _fill_error_codes(PAGE)
+def _fill_range(page: str) -> str:
+    """Put the practice range into place; see ``range_view``."""
+
+    from . import range_view
+
+    return (
+        page.replace("/*__RANGE_CSS__*/", range_view.CSS.strip("\n"))
+        .replace("<!--__RANGE_MARKUP__-->", range_view.MARKUP.strip("\n"))
+        .replace("/*__RANGE_SCRIPT__*/", range_view.SCRIPT.strip("\n"))
+    )
+
+
+PAGE = _fill_error_codes(_fill_range(PAGE))

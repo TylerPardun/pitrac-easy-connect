@@ -21,6 +21,7 @@ from ..common import link
 from ..common.errors import (
     LINK_BUSY,
     LINK_DEVICE_MISMATCH,
+    LINK_TAKEN_OVER,
     LINK_LOST,
     LINK_VERSION_MISMATCH,
     PAIR_NOT_PAIRED,
@@ -29,6 +30,17 @@ from ..common.errors import (
 )
 
 RECONNECT_SECONDS = 3.0
+#: How long the enclosure may say nothing before the link is taken to be dead.
+#: It pings every second when idle, so silence means it has gone -- switched
+#: off, say, which closes nothing. Without this the app went on showing an
+#: enclosure that had restarted as "connected now", with its old checks, until
+#: something was sent to it.
+SILENCE_SECONDS = 10.0
+#: Asking for one of these takes PiTrac off the network the answer would come
+#: back over, and it goes on pinging for as long as it has not. So silence
+#: during one means it has moved. Waiting out the command instead took as long
+#: as PiTrac waits to be followed: it had joined, nobody came, and it undid it.
+MOVES_AWAY = {"joinNetwork"}
 CONNECT_TIMEOUT = 5.0
 HANDSHAKE_TIMEOUT = 10.0
 
@@ -42,6 +54,7 @@ TERMINAL_CODES = {
     PAIR_REVOKED.code,
     LINK_VERSION_MISMATCH.code,
     LINK_BUSY.code,
+    LINK_TAKEN_OVER.code,
 }
 
 
@@ -60,8 +73,17 @@ class CompanionLinkClient:
         reconnect_seconds: float = RECONNECT_SECONDS,
         fallback_hosts: Optional[List[str]] = None,
         expected_device_id: str = "",
+        more_hosts: Optional[Callable[[], List[str]]] = None,
+        take_over: bool = False,
     ):
         self.host = host
+        #: Asked for once, on the first handshake that gets an answer: the
+        #: person chose this computer. Reconnecting later never asks again, so
+        #: a computer PiTrac moved away from cannot take it straight back.
+        self._take_over = take_over
+        #: What an enclosure too old to talk to said about itself, so the app
+        #: can say which version it is and what to do, not only refuse it.
+        self.outdated_enclosure: Optional[Dict[str, Any]] = None
         self.port = port
         self.pairing_id = pairing_id
         self.secret = secret
@@ -72,6 +94,8 @@ class CompanionLinkClient:
         self.on_state = on_state
         self.on_enclosure_status = on_enclosure_status
         self.reconnect_seconds = reconnect_seconds
+        self.silence_seconds = SILENCE_SECONDS
+        self._more_hosts = more_hosts
         self._hosts = list(dict.fromkeys([host, *(fallback_hosts or [])]))
 
         self._lock = threading.RLock()
@@ -80,6 +104,8 @@ class CompanionLinkClient:
         self._stream: Optional[link.FrameStream] = None
         self._device: Dict[str, Any] = {}
         self._pending_commands: Dict[int, Any] = {}
+        #: Which of those are in MOVES_AWAY.
+        self._moving: set = set()
         self._command_id = 0
         self.connected = False
         self.last_error: Optional[Dict[str, str]] = None
@@ -114,6 +140,17 @@ class CompanionLinkClient:
 
     # --- The loop ---------------------------------------------------------
 
+    def _candidates(self) -> List[str]:
+        """Everywhere worth trying this time round, best first."""
+
+        extra: List[str] = []
+        if self._more_hosts is not None:
+            try:
+                extra = self._more_hosts()
+            except Exception:
+                pass
+        return list(dict.fromkeys([*self._hosts, *extra]))
+
     def _run(self) -> None:
         while not self._stop.is_set():
             # A structured error learned from one candidate this cycle (the
@@ -122,7 +159,7 @@ class CompanionLinkClient:
             # (typically a DNS lookup that fails for an mDNS hostname).
             structured_this_cycle: Optional[Dict[str, Any]] = None
             terminal = False
-            for candidate in self._hosts:
+            for candidate in self._candidates():
                 if self._stop.is_set():
                     return
                 with self._lock:
@@ -138,6 +175,9 @@ class CompanionLinkClient:
                     # all of their DNS/connect timeouts combined.
                     connected_here = self.connected
                     structured_this_cycle = exc.info
+                    # Down first, then the reason: marking a live link down
+                    # records "connection lost", which would bury why it ended.
+                    self._mark_disconnected()
                     self._set_error(exc.info)
                     terminal = True
                 except Exception as exc:  # every other failure here is a retry, not a crash
@@ -150,7 +190,8 @@ class CompanionLinkClient:
                     # Keep the address that just worked first and retry it on
                     # the next cycle. Fallbacks remain available if the next
                     # connection attempt itself fails.
-                    self._hosts.remove(candidate)
+                    if candidate in self._hosts:
+                        self._hosts.remove(candidate)
                     self._hosts.insert(0, candidate)
                     break
                 if terminal:
@@ -186,6 +227,13 @@ class CompanionLinkClient:
 
         outdated = link.check_protocol(hello)
         if outdated is not None:
+            if outdated == "them":
+                with self._lock:
+                    self.outdated_enclosure = {
+                        "version": str(hello.get("version", "")),
+                        "protocol": hello.get("protocol"),
+                        "device": dict(hello.get("device") or {}),
+                    }
             side = "PiTrac" if outdated == "them" else "this computer"
             info = LINK_VERSION_MISMATCH.as_dict("{} needs to be updated".format(side))
             self._set_error(info)
@@ -208,15 +256,20 @@ class CompanionLinkClient:
         challenge = str(hello.get("challenge", ""))
         from ..pi.pairing import PairingManager  # shared HMAC construction
 
+        with self._lock:
+            take_over = self._take_over
         stream.send(
             link.auth(
                 self.pairing_id,
                 PairingManager.client_proof(self.secret, challenge),
                 self.version,
                 self.computer_name,
+                take_over=take_over,
             )
         )
         reply = stream.receive(timeout=HANDSHAKE_TIMEOUT)
+        with self._lock:
+            self._take_over = False
         if reply.get("type") == "error":
             info = reply.get("error") or {}
             self._set_error(info)
@@ -251,11 +304,20 @@ class CompanionLinkClient:
         return secured
 
     def _pump(self, stream: link.FrameStream) -> None:
+        last_heard = time.monotonic()
         while not self._stop.is_set():
             try:
                 frame = stream.receive(timeout=1.0)
             except TimeoutError:
+                with self._lock:
+                    # A command can keep the enclosure busy -- and quiet --
+                    # for longer (downloading an update); its own timeout
+                    # covers that, so silence only counts with none waiting.
+                    waiting = bool(set(self._pending_commands) - self._moving)
+                if not waiting and time.monotonic() - last_heard > self.silence_seconds:
+                    raise link.LinkError("PiTrac stopped answering")
                 continue
+            last_heard = time.monotonic()
             kind = frame.get("type")
 
             if kind == "shot":
@@ -275,7 +337,12 @@ class CompanionLinkClient:
                         pass
                 self._notify()
             elif kind == "error":
-                self._set_error(frame.get("error") or {})
+                info = frame.get("error") or {}
+                self._set_error(info)
+                if str(info.get("code", "")) == LINK_TAKEN_OVER.code:
+                    # Another paired computer was chosen. Stop here instead of
+                    # reconnecting, which would only be refused as busy.
+                    raise link.TerminalLinkError(info)
 
     def _handle_shot(self, stream: link.FrameStream, frame: Dict[str, Any]) -> None:
         sequence = frame.get("sequence", 0)
@@ -330,6 +397,8 @@ class CompanionLinkClient:
             event = threading.Event()
             slot: list = []
             self._pending_commands[request_id] = (event, slot)
+            if name in MOVES_AWAY:
+                self._moving.add(request_id)
 
         try:
             stream.send(link.command(request_id, name, arguments))
@@ -403,3 +472,4 @@ def _as_error(exc: BaseException) -> Dict[str, str]:
 
         return LINK_NOT_FOUND.as_dict(str(exc))
     return LINK_LOST.as_dict(str(exc))
+

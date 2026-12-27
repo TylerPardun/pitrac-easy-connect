@@ -1,5 +1,6 @@
 """The operating-system window used by every desktop launch."""
 
+import sys
 from typing import Callable, Optional
 
 
@@ -27,6 +28,7 @@ def run_native(
     on_activation_ready: Optional[Callable[[Callable[[], None]], None]] = None,
     on_close_ready: Optional[Callable[[Callable[[], None]], None]] = None,
     on_started: Optional[Callable[[], None]] = None,
+    on_fullscreen_ready: Optional[Callable[[Callable[[bool], None]], None]] = None,
 ) -> None:
     """Create the native window and block until the user closes it.
 
@@ -48,23 +50,42 @@ def run_native(
         # makes the backend enforce that boundary even if future page markup
         # accidentally requests a new window.
         webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = False
+        # Hidden until Home has loaded, so a blank window never precedes it --
+        # on macOS only. There the backend fires "shown" for a hidden window and
+        # this is how it was tested. On Windows a hidden form is shown and
+        # hidden again at creation and "shown" is not dependable after that:
+        # the release build's real-window check saw the window never leave
+        # "starting". Windows opens it at once, as before, on the same dark
+        # background, which is what spares the white flash.
+        reveal_when_loaded = sys.platform == "darwin"
         native_window = webview.create_window(
             # The minimum is the width the wide layout needs; below it the
             # panes fall back to the single column they use today.
-            title, url, width=width, height=height, min_size=(900, 600)
+            title, url, width=width, height=height, min_size=(900, 600),
+            background_color="#0b0f0d", hidden=reveal_when_loaded,
         )
 
         def shown() -> None:
+            if reveal_when_loaded:
+                # Off the GUI thread: wait for the first document, then show.
+                # A slow or failed load must still leave a window the owner
+                # can close.
+                native_window.events.loaded.wait(3)
+                if native_window.events.closed.is_set():
+                    return
+                native_window.show()
+            if on_activation_ready is not None:
+                on_activation_ready(lambda: _bring_to_front(native_window))
             if on_created is not None:
                 on_created()
 
         native_window.events.shown += shown
 
         def started() -> None:
-            if on_activation_ready is not None:
-                on_activation_ready(lambda: _bring_to_front(native_window))
             if on_close_ready is not None:
                 on_close_ready(lambda: _close_native(native_window))
+            if on_fullscreen_ready is not None:
+                on_fullscreen_ready(_fullscreen_switch(native_window))
             # On macOS, start the HTTP serving loop from pywebview's managed
             # worker after AppKit has initialized. Starting it before AppKit
             # enters its run loop leaves the listener bound but its Python
@@ -77,6 +98,25 @@ def run_native(
         raise NativeWindowError(
             "the native window could not be created ({})".format(_describe(exc))
         ) from exc
+
+
+def _fullscreen_switch(native_window) -> Callable[[bool], None]:
+    """pywebview only toggles, so remember which way round it is.
+
+    The player can also leave full screen with the window's own controls, which
+    nothing reports on every platform. Asking for what it already is then costs
+    one press that does nothing, rather than going the wrong way.
+    """
+
+    state = {"on": False}
+
+    def switch(on: bool) -> None:
+        if bool(on) == state["on"]:
+            return
+        native_window.toggle_fullscreen()
+        state["on"] = bool(on)
+
+    return switch
 
 
 def _close_native(native_window) -> None:

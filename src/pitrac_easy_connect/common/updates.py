@@ -55,6 +55,22 @@ from .versions import compare, is_newer, parse
 #: exercised against a stand-in rather than against GitHub.
 REPOSITORY = os.environ.get("PITRAC_UPDATE_REPOSITORY", "TylerPardun/pitrac-easy-connect")
 
+def published(environ=os.environ) -> bool:
+    """Whether to look for, and install, newer versions.
+
+    Yes: the repository is public and its releases are signed, so the app
+    checks for them itself and installs both halves without being asked.
+    ``PITRAC_UPDATES=off`` turns that off -- for the test suite, which must
+    never reach the network, and for anyone who wants to stay put.
+    """
+
+    return str(environ.get("PITRAC_UPDATES", "")).strip().lower() not in (
+        "off", "0", "no", "false",
+    )
+
+
+PUBLISHED = published()
+
 #: The base of the release API. Overridable for the same reason.
 API_BASE = os.environ.get("PITRAC_UPDATE_API", "https://api.github.com")
 RELEASES_API = API_BASE + "/repos/{}/releases/latest"
@@ -1199,10 +1215,17 @@ class ArchiveUpdater:
 
             if self._verify is not None and not self._verify(staged):
                 shutil.rmtree(staged.parent.parent, ignore_errors=True)
+                # Which step failed, when the check can say. "Would not start"
+                # alone hid that on a real enclosure the copy started fine and
+                # the check itself was never allowed to run.
+                why = str(getattr(self._verify, "last_failure", "") or "")
                 return {
                     "applied": False,
-                    "detail": "That version would not start on this machine, so "
-                              "nothing was changed.",
+                    "detail": (
+                        "The downloaded version could not be checked before installing ({}), "
+                        "so nothing was changed.".format(why) if why else
+                        "That version would not start on this machine, so nothing was changed."
+                    ),
                 }
 
             releases = self._uses_releases()
@@ -1223,6 +1246,15 @@ class ArchiveUpdater:
                 try:
                     self._restart()
                 except Exception as exc:
+                    if releases and self._arm_guard is not None:
+                        # The guard owns everything after the switch, because
+                        # this process does not survive the restart. Undoing it
+                        # here as well is what turned a restart that was
+                        # already under way into an update undone every time.
+                        return {"applied": True, "version": tag,
+                                "detail": "Updated to {}. PiTrac is restarting; it puts the "
+                                          "previous version back by itself if the new one "
+                                          "does not start ({}).".format(tag, exc)}
                     (self._roll_back_release if releases else self._roll_back)(previous)
                     return {"applied": False,
                             "detail": "The update was undone: it could not be started ({})".format(exc)}
@@ -1246,7 +1278,7 @@ class ArchiveUpdater:
             else:
                 # The previous release is deliberately kept -- it is the thing
                 # to go back to -- but only the previous one.
-                self._prune_releases()
+                self._prune_releases(previous=previous)
             return {"applied": True, "version": tag,
                     "detail": "Updated to {}. PiTrac is restarting.".format(tag)}
 
@@ -1416,13 +1448,28 @@ class ArchiveUpdater:
         os.chmod(destination, 0o755)
         return destination
 
-    def _prune_releases(self, keep: int = 2) -> None:
+    def _prune_releases(self, keep: int = 2, previous: Optional[Path] = None) -> None:
         """Keep the running release and the one to go back to; drop the rest.
 
         Installing by hand has always kept two. Updating over the air kept
         every release ever installed, so an enclosure that updated regularly
         filled its card with copies of software it would never run again.
+
+        Given the release that was replaced, that is the one kept, by name: the
+        newest other folder by date is not always it, because an update that
+        was rolled back leaves a newer folder behind.
         """
+
+        if previous is not None:
+            try:
+                keep_these = {self.link_path.resolve(), Path(previous).resolve()}
+                found = [path for path in self.releases_dir.iterdir() if path.is_dir()]
+            except OSError:
+                return
+            for path in found:
+                if path.resolve() not in keep_these:
+                    shutil.rmtree(path, ignore_errors=True)
+            return
 
         try:
             current = self.link_path.resolve()

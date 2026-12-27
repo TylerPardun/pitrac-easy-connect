@@ -8,8 +8,9 @@ from pathlib import Path
 
 from .. import __version__
 from ..common import jsontext
-from ..common import discovery
+from ..common import discovery, updates
 from ..models import Simulator
+from . import nearby
 from .service import CompanionService
 from .web import CompanionHTTPServer
 
@@ -21,6 +22,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--port", type=int, default=8787, help="local interface port")
     parser.add_argument(
         "--gspro-port", type=int, default=Simulator.GSPRO.default_port, help="GSPro port"
+    )
+    parser.add_argument(
+        "--ogs-port", type=int, default=Simulator.OGS.default_port, help="OpenGolfSim port"
     )
     parser.add_argument("--e6-port", type=int, default=Simulator.E6.default_port, help="E6 port")
     parser.add_argument("--simulator-host", default="127.0.0.1", help="where the simulator runs")
@@ -72,8 +76,53 @@ def _runtime_version(args) -> str:
     return requested
 
 
+def relaunch_arguments_for(args) -> list:
+    """What this app passes to itself when an update restarts it.
+
+    The update's install step accepts only options it knows, and this list and
+    that one are kept in step by a test (test_self_update.py): --ogs-port was
+    added here and not there, and every 0.10.x before 0.10.5 refused to install
+    any update.
+    """
+
+    relaunch_arguments = [
+        "--port", str(args.port),
+        "--gspro-port", str(args.gspro_port),
+        "--ogs-port", str(args.ogs_port),
+        "--e6-port", str(args.e6_port),
+        "--simulator-host", str(args.simulator_host),
+        "--discovery-port", str(args.discovery_port),
+    ]
+    if args.config is not None:
+        relaunch_arguments.extend(["--config", str(args.config)])
+    if args.computer_name:
+        relaunch_arguments.extend(["--computer-name", str(args.computer_name)])
+    if args.headless:
+        # Packaged update/rollback tests deliberately run without a desktop.
+        # A normal user launch never carries this flag, so production restarts
+        # still reopen the native window.
+        relaunch_arguments.append("--headless")
+    if args.smoke_test:
+        relaunch_arguments.append("--smoke-test")
+    return relaunch_arguments
+
+
+def _with_token_attached(argv: list) -> list:
+    """Join the restart token to its flag, so one starting with a dash is read.
+
+    The updater doing the restarting is the *previous* version, and those
+    before 0.10.9 made tokens that could.
+    """
+
+    flag = "--post-update-token"
+    if flag not in argv[:-1]:
+        return argv
+    at = argv.index(flag)
+    return [*argv[:at], "{}={}".format(flag, argv[at + 1]), *argv[at + 2:]]
+
+
 def main(argv=None) -> int:
-    argv = list(sys.argv[1:] if argv is None else argv)
+    argv = _with_token_attached(list(sys.argv[1:] if argv is None else argv))
     args = build_parser().parse_args(argv)
     try:
         runtime_version = _runtime_version(args)
@@ -105,32 +154,28 @@ def main(argv=None) -> int:
         restart_context = self_update.recover_pending_restart(
             version=__version__, executable=Path(sys.executable)
         )
-    relaunch_arguments = [
-        "--port", str(args.port),
-        "--gspro-port", str(args.gspro_port),
-        "--e6-port", str(args.e6_port),
-        "--simulator-host", str(args.simulator_host),
-        "--discovery-port", str(args.discovery_port),
-    ]
-    if args.config is not None:
-        relaunch_arguments.extend(["--config", str(args.config)])
-    if args.computer_name:
-        relaunch_arguments.extend(["--computer-name", str(args.computer_name)])
-    if args.headless:
-        # Packaged update/rollback tests deliberately run without a desktop.
-        # A normal user launch never carries this flag, so production restarts
-        # still reopen the native window.
-        relaunch_arguments.append("--headless")
-    if args.smoke_test:
-        relaunch_arguments.append("--smoke-test")
+    relaunch_arguments = relaunch_arguments_for(args)
     service = CompanionService(
         config_path=args.config,
-        simulator_ports={Simulator.GSPRO: args.gspro_port, Simulator.E6: args.e6_port},
+        simulator_ports={
+            Simulator.GSPRO: args.gspro_port,
+            Simulator.OGS: args.ogs_port,
+            Simulator.E6: args.e6_port,
+        },
         simulator_host=args.simulator_host,
         discovery_port=args.discovery_port,
         computer_name=args.computer_name,
         desktop_relaunch_arguments=relaunch_arguments,
         version=runtime_version,
+        updates_published=updates.PUBLISHED,
+        wifi_in_range=nearby.network_in_range,
+        # Updates install themselves; there is no button for them. Except in
+        # the packaged update smoke, which drives every step by hand to prove
+        # the machinery and must not be raced by it.
+        auto_update=(
+            updates.PUBLISHED and not args.smoke_test
+            and not os.environ.get("PITRAC_PACKAGED_UPDATE_SMOKE")
+        ),
     )
     try:
         server = CompanionHTTPServer(("127.0.0.1", args.port), service)
@@ -261,6 +306,7 @@ def _show_native(service: CompanionService, url: str, serve=None, on_ready=None)
             on_created=lambda: _on_window_created(service, on_ready=on_ready),
             on_activation_ready=service.register_window_activator,
             on_close_ready=service.register_window_closer,
+            on_fullscreen_ready=service.register_fullscreen,
             on_started=serve,
         )
     except NativeWindowError as exc:

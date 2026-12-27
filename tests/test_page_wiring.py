@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 SOURCE = Path(__file__).resolve().parent.parent / "src" / "pitrac_easy_connect"
-COMPANION = (SOURCE / "companion" / "page.py").read_text()
+from pitrac_easy_connect.companion.page import PAGE as COMPANION
 PORTAL = (SOURCE / "pi" / "portal_page.py").read_text()
 
 PAGES = [("companion", COMPANION), ("portal", PORTAL)]
@@ -74,9 +74,37 @@ def test_a_rejected_additional_pairing_stays_inside_easy_connect():
     rejected = COMPANION.split("function showAsk(enclosure){", 1)[1].split(
         "function closeAsk()", 1
     )[0]
-    assert 'frame.src=base' in rejected
     assert '$("askBox").classList.remove("hidden")' in rejected
     assert "window.open" not in rejected
+    # Its own panel, not the enclosure's page in a frame: that page's Pair
+    # another computer sends no owner proof, so from a new computer it was a
+    # button that could only ever fail.
+    assert "askFrame" not in COMPANION
+
+
+def test_a_new_computer_can_open_pairing_mode_with_the_owner_card():
+    """Both ways into pairing mode are offered, and the password is sent."""
+
+    panel = COMPANION.split('id="askBox"', 1)[1].split("</div>\n\n", 1)[0]
+    assert 'type="password"' in panel
+    assert 'id="askRetry"' in panel
+    script = COMPANION.split("async function pairAsked(", 1)[1]
+    assert "ownerCardPassword:password" in script
+    assert '"/api/pair"' in script.split("\n}\n", 1)[0]
+    # The password is cleared when the panel goes away.
+    close = COMPANION.split("function closeAsk(){", 1)[1].split("}", 1)[0]
+    assert '$("askCard").value=""' in close
+
+
+def test_another_computer_holding_pitrac_offers_connect_here():
+    view = COMPANION.split("function linkView(data){", 1)[1].split("\nfunction present(", 1)[0]
+    assert 'id:"connectHere"' in view
+    # An enclosure too old to update itself is told to be reinstalled, with no
+    # button that could only ever fail.
+    assert "one-time reinstall" in view
+    assert "updateOld" not in COMPANION
+    action = COMPANION.split('if(id==="connectHere")', 1)[1].split("\n", 1)[0]
+    assert "takeOver:true" in action
 
 
 def test_changing_wifi_is_offered_without_opening_advanced():
@@ -188,52 +216,6 @@ def test_the_portal_page_sends_its_owner_token_on_every_post():
     assert "ownerToken:OWNER_TOKEN" in api
 
 
-def test_the_update_notice_is_gated_by_the_available_version_not_every_render():
-    """A v0.4.4 app left open must not have every 3-second poll pop the
-    "update available" card back up after the owner dismissed it -- only a
-    genuinely newer available version should reopen it."""
-
-    card = COMPANION.split('function renderDesktopUpdateCard(host, desktop, plan){')[1].split(
-        '\n  if(state==="downloading"'
-    )[0]
-    assert "updateNoticeShownFor" in card
-    assert "updateNoticeDismissed" in card
-    # Dismissal only clears the card's own contents.
-    remind = card.split('$("remindLater").addEventListener')[1].split("});", 1)[0]
-    assert "updateNoticeDismissed=true" in remind
-    assert 'host.innerHTML=""' in remind
-    assert "updateIndicator" not in remind
-
-
-def test_the_persistent_indicator_does_not_depend_on_dismissal():
-    """The indicator must stay visible purely based on desktop.state -- a
-    dismissed card must not make the update undiscoverable."""
-
-    indicator_fn = COMPANION.split("function renderUpdateIndicator(desktop){")[1].split(
-        "\nfunction renderDesktopUpdateCard", 1
-    )[0]
-    # The visibility decision itself is based only on desktop.state.
-    visibility_check = indicator_fn.split("indicator.classList.add(\"hidden\")")[0]
-    assert "updateNoticeDismissed" not in visibility_check
-    assert "DESKTOP_UPDATE_VISIBLE_STATES" in indicator_fn
-    # Clicking it only un-dismisses the card; it never hides itself.
-    assert "updateNoticeDismissed=false" in indicator_fn
-
-
-def test_clicking_the_indicator_never_hides_it_and_never_calls_apply():
-    indicator_fn = COMPANION.split("function renderUpdateIndicator(desktop){")[1].split(
-        "\nfunction renderDesktopUpdateCard", 1
-    )[0]
-    onclick = indicator_fn.split("indicator.onclick=()=>{", 1)[1].split("};", 1)[0]
-    assert '"/api/update/apply"' not in onclick
-    assert "classList.add" not in onclick
-
-
-def test_checking_desktop_and_pi_button_is_relabelled():
-    label = COMPANION.split('id="checkPiUpdate">')[1].split("</button>")[0]
-    assert label == "Check desktop and PiTrac for updates"
-
-
 def test_discovery_problem_is_shown_in_the_desktop_ui():
     search = COMPANION.split("async function findDevices()")[1].split("\n}")[0]
     assert "data.problem" in search
@@ -242,18 +224,29 @@ def test_discovery_problem_is_shown_in_the_desktop_ui():
     assert "No PiTrac was found" in search
 
 
-def test_update_ui_never_updates_pi_before_the_desktop():
-    render = COMPANION.split("function renderUpdate(update)")[1].split(
-        "async function copyText", 1
-    )[0]
-    assert 'phase==="desktop-update-required"' in render
-    assert 'phase==="pi-update-required"' in render
-    assert render.index('phase==="desktop-update-required"') < render.index(
-        'phase==="pi-update-required"'
-    )
-    assert '"/api/update/pi"' in render
-    assert '"/api/update/prepare"' in render
-    assert 'command:"applyUpdate"' not in render
+def test_a_newer_version_is_offered_at_the_top_of_the_startup_page():
+    """One prompt, one button, kept until it is installed.
+
+    Nobody should play on outdated code without knowing, so it sits above
+    everything else on the startup page and has no "later". Installing, and
+    then bringing PiTrac to the same version, is the app's job from there; the
+    order is tested with the autopilot (test_auto_update.py).
+    """
+
+    play = COMPANION.split('id="pane-play"', 1)[1]
+    assert play.index('id="update"') < play.index('id="head"')
+    render = COMPANION.split("function renderUpdate(update){", 1)[1].split("\nfunction ", 1)[0]
+    assert 'plan.phase==="desktop-update-required"' in render
+    assert 'id="updateNow"' in render and '"/api/update/now"' in render
+    assert "remindLater" not in COMPANION and "Remind me later" not in COMPANION
+    # The only update action left in the window, besides showing a package an
+    # install could not use.
+    for action in ('"/api/update/download"', '"/api/update/apply"', '"/api/update/pi"',
+                   '"/api/update/prepare"', '"/api/update/check"', 'command:"applyUpdate"'):
+        assert action not in COMPANION, action
+    for gone in ("checkPiUpdate", "restartNow", "retryUpdate", "syncPi", "doPiUpdate"):
+        assert gone not in COMPANION, gone
+    assert "DESKTOP_UPDATE_STUCK_STATES.has(state)" in render
 
 
 @pytest.mark.parametrize("name,page", PAGES, ids=[case[0] for case in PAGES])
@@ -291,3 +284,40 @@ def test_the_network_list_puts_known_networks_first():
     assert "(b.inUse?1:0)-(a.inUse?1:0)" in rows
     # With nothing known, no headings — a first-run list is all strangers.
     assert "if(!known.length) return rest.map(netRow).join" in rows
+
+
+def test_being_connected_clears_a_search_that_found_nothing():
+    """Seen after an update: the app searched while the Pi was restarting,
+    found nothing, then connected -- and "No PiTrac was found" stayed under
+    "connected now", because only a later search could clear it."""
+
+    render = COMPANION.split("function render(data){", 1)[1].split("\nfunction ", 1)[0]
+    clear = render.split('data.link && data.link.connected && !busy && !asking() && $("err").dataset.from==="search"', 1)
+    assert len(clear) == 2, "render does not clear a stale search error once connected"
+    assert clear[1].lstrip(") \n").startswith("showError(null)")
+
+
+# --- Stale state: things said once that stopped being true -------------------
+
+
+def test_a_note_lasts_only_as_long_as_it_is_true():
+    run = COMPANION.split("async function run(button, work){", 1)[1].split("\n}", 1)[0]
+    assert "clearNote()" in run, "a new action leaves the last action's note up"
+    pairing = COMPANION.split('$("pairAnotherComputer").addEventListener', 1)[1].split("}));", 1)[0]
+    assert "clearNote(5*60*1000)" in pairing, "the five-minute pairing note never expires"
+    render = COMPANION.split("function render(data){", 1)[1].split("\nfunction ", 1)[0]
+    assert "if(linkedNow && !wasLinked) clearNote();" in render, \
+        "'Shutting down... safe to unplug' outlives the enclosure coming back"
+
+
+def test_a_failed_search_is_tagged_as_a_search():
+    finder = COMPANION.split("async function findDevices()", 1)[1].split("\nfunction ", 1)[0]
+    assert 'showError(error, "", "search")' in finder
+
+
+def test_dead_end_banners_offer_a_way_to_look_again():
+    view = COMPANION.split("function linkView(data){", 1)[1].split("\nfunction present(", 1)[0]
+    reinstall = view.split('head:"PiTrac needs a one-time reinstall"', 1)[1].split("};", 1)[0]
+    assert 'id:"find"' in reinstall, "after the reinstall, nothing ever looks again"
+    elsewhere = view.split("PiTrac is connected to another computer", 1)[1].split("};", 1)[0]
+    assert 'id:"find"' in elsewhere and 'id:"connectHere"' in elsewhere

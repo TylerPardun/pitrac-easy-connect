@@ -8,12 +8,13 @@ keeping unrelated websites from reading or changing Easy-Connect state.
 import json
 import re
 import secrets
+from importlib import resources
 import threading
 from collections import Counter
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from ..common import jsontext
 from ..common.errors import EasyConnectError
@@ -65,6 +66,9 @@ MAX_RESTORE_BYTES = 9 * 1024 * 1024
 
 class CompanionHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
+    # The default is five, and the page asks for more than that at once. macOS
+    # resets what does not fit, which reaches the page as a failed request.
+    request_queue_size = 64
     # Not allow_reuse_address: on Windows that lets a second copy of the app
     # take the port from the copy already running, so opening it twice would
     # break the first one silently. See common.link.claim_port.
@@ -112,6 +116,11 @@ class CompanionHandler(BaseHTTPRequestHandler):
         if not self._host_allowed():
             return
         path = urlparse(self.path).path
+        if path == "/links-course.jpg":
+            body = resources.files(__package__).joinpath("links-course.jpg").read_bytes()
+            self._headers("image/jpeg", len(body), HTTPStatus.OK)
+            self.wfile.write(body)
+            return
         if path in ("/", "/index.html"):
             self._html(PAGE)
             return
@@ -129,10 +138,16 @@ class CompanionHandler(BaseHTTPRequestHandler):
             self._guarded(self.server.service.raw_shots)
             return
         if path == "/api/range":
-            self._guarded(self.server.service.range_status)
+            self._guarded(lambda: self.server.service.poll_range(self.headers.get("X-PiTrac-Range", "")))
             return
         if path == "/api/backup":
             self._download_backup()
+            return
+        if path == "/api/calibration-status":
+            self._guarded(self.server.service.calibration_status)
+            return
+        if path == "/api/camera-frame":
+            self._camera_frame()
             return
         if path == "/api/instance":
             self._json(
@@ -164,14 +179,24 @@ class CompanionHandler(BaseHTTPRequestHandler):
             # Enclosures and the reason a search failed come from the same
             # operation, so concurrent searches cannot cross their answers.
             "/api/search": lambda body: service.search_payload(),
-            "/api/pair": lambda body: service.pair(str(body.get("deviceId", ""))),
+            "/api/pair": lambda body: service.pair(
+                str(body.get("deviceId", "")),
+                owner_card_password=str(body.get("ownerCardPassword", "") or ""),
+            ),
             "/api/range-clear": lambda body: service.clear_range(),
             "/api/range-conditions": lambda body: service.set_range_conditions(body),
+            "/api/range-target": lambda body: service.set_range_target(body.get("yards")),
+            "/api/range-club": lambda body: service.choose_range_club(str(body.get("club", ""))),
+            "/api/range-auto": lambda body: service.set_auto_club(bool(body.get("on"))),
+            "/api/range-bag": lambda body: service.set_bag(body.get("bag")),
+            "/api/fullscreen": lambda body: service.set_fullscreen(bool(body.get("on"))),
             "/api/range-demo": lambda body: service.range_demo_shot(),
             "/api/finish-setup": lambda body: service.finish_setup(
                 bool(body.get("done", True))
             ),
-            "/api/connect": lambda body: service.connect(str(body.get("deviceId", ""))),
+            "/api/connect": lambda body: service.connect(
+                str(body.get("deviceId", "")), take_over=body.get("takeOver") is True
+            ),
             "/api/forget": lambda body: service.forget(str(body.get("deviceId", ""))),
             "/api/forget-local": lambda body: service.remove_local(str(body.get("deviceId", ""))),
             "/api/simulator": lambda body: service.select_simulator(str(body.get("simulator", ""))),
@@ -184,6 +209,9 @@ class CompanionHandler(BaseHTTPRequestHandler):
             "/api/club": lambda body: service.set_club(str(body.get("club", ""))),
             "/api/shots/clear": lambda body: service.clear_shots(),
             "/api/cameras": lambda body: service.cameras(),
+            "/api/camera-view": lambda body: service.camera_view(body.get("camera")),
+            "/api/calibration": lambda body: service.calibrate(body),
+            "/api/update/now": lambda body: service.update_now(),
             "/api/update/reveal": lambda body: service.reveal_downloaded_update(),
             "/api/update/check": lambda body: service.check_for_updates(),
             "/api/update/download": lambda body: service.download_desktop_update(),
@@ -273,6 +301,39 @@ class CompanionHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     # --- Wire -------------------------------------------------------------
+
+    def _camera_frame(self) -> None:
+        """The newest camera picture, or the view's state when there is none.
+
+        A picture comes back as image/jpeg with the view's state in headers;
+        anything else -- nothing newer yet, opening, stopped, failed -- as the
+        usual JSON. The page tells them apart by type.
+        """
+
+        query = parse_qs(urlparse(self.path).query)
+        try:
+            after = max(0, int((query.get("after") or ["0"])[0]))
+        except ValueError:
+            after = 0
+        try:
+            jpeg, info = self.server.service.camera_frame(after)
+        except Exception as exc:
+            self._json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": {"failed": str(exc)}})
+            return
+        if jpeg is None:
+            self._json(HTTPStatus.OK, info)
+            return
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", "image/jpeg")
+        self.send_header("Content-Length", str(len(jpeg)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy", CONTENT_SECURITY_POLICY)
+        self.send_header("X-Camera-Frame", str(info.get("frame", 0)))
+        self.send_header("X-Camera-Fps", str(info.get("fps", 0)))
+        self.send_header("X-Camera-Number", str(info.get("camera") or ""))
+        self.end_headers()
+        self.wfile.write(jpeg)
 
     def _host_allowed(self) -> bool:
         """Only answer to loopback names.

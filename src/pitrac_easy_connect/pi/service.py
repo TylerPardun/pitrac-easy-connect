@@ -10,6 +10,7 @@ nobody can reach cannot be told about any other problem it has.
 """
 
 import os
+import re
 import threading
 import time
 from dataclasses import dataclass
@@ -31,6 +32,7 @@ from .link_server import CompanionLinkServer, CompanionSession
 from .pairing import PairingManager
 from . import ml_models
 from .pitrac import PitracInstallation
+from .pitrac_api import PitracApiError, PitracUnreachable
 from .relay import DEFAULT_RELAY_PORTS, ShotRelay
 from .selftest import SelfTest, state_for
 from .wifi import WifiProvisioner
@@ -39,9 +41,19 @@ DEFAULT_STATE_DIR = Path("/var/lib/pitrac-easy-connect")
 #: The live symlink the service is imported through, and the versioned
 #: releases it selects between. Named here rather than written twice, because
 #: the update guard has to agree with the updater about both exactly.
-ENCLOSURE_LINK_PATH = Path("/usr/lib/pitrac-easy-connect")
-ENCLOSURE_RELEASES_DIR = Path("/usr/lib/pitrac-easy-connect-releases/releases")
+#:
+#: Both live inside the one directory the service may write. Swapping a
+#: symlink means creating its replacement beside it, and the link used to be
+#: /usr/lib/pitrac-easy-connect -- beside it is /usr/lib, read-only to the
+#: service, so every update on a real enclosure failed at the swap. Nothing in
+#: a test that writes to a temporary directory could notice.
+#: /usr/lib/pitrac-easy-connect is now a fixed pointer to this link.
+ENCLOSURE_ROOT = Path("/usr/lib/pitrac-easy-connect-releases")
+ENCLOSURE_LINK_PATH = ENCLOSURE_ROOT / "current"
+ENCLOSURE_RELEASES_DIR = ENCLOSURE_ROOT / "releases"
 POLL_SECONDS = 2.0
+#: Requests that wait on a radio.
+SLOW_COMMANDS = {"scanNetworks", "joinNetwork", "setDirectMode", "resetNetwork", "restartPitrac"}
 
 
 @dataclass
@@ -113,6 +125,9 @@ class PiService:
             backend, self.paths.network, self.identity.setup_ssid,
             self.identity.setup_password, boot_grace=boot_grace,
         )
+        self.provisioner.hotspot_in_use = self._hotspot_in_use
+        self._setup_used_at: Optional[float] = None
+        self._network_thread: Optional[threading.Thread] = None
         self.link_server = CompanionLinkServer(
             self.pairings,
             device_info=self.device_info,
@@ -129,6 +144,7 @@ class PiService:
             self.pairings,
             self.paths.backups,
             version=version,
+            board_serial=backend.board_serial,
         )
         # An enclosure installed by install.sh has no git checkout, so the
         # source updater has nothing to pull. It fetches the release archive
@@ -152,12 +168,17 @@ class PiService:
         self.discovery = discovery.DiscoveryResponder(self.describe, port=discovery_port)
 
         self._lock = threading.RLock()
+        #: Refreshes run one at a time; see refresh() and request_refresh().
+        self._refresh_lock = threading.Lock()
+        self._refresh_wanted = threading.Event()
         self._state = State.STARTING
         self._simulator_status: Optional[Dict[str, Any]] = None
         self._last_report = None
         self._stop = threading.Event()
         self._poller: Optional[threading.Thread] = None
+        self._network_watcher: Optional[threading.Thread] = None
         self._boot_messages: List[str] = []
+        self._relay_target_checked = False
         self._hostname_error = ""
         self._mdns_published = False
         self._mdns_error = ""
@@ -174,20 +195,37 @@ class PiService:
             config_problems=self._config_problems,
             relay_listening=lambda: self.relay.listening,
             models_dir=models_dir,
+            # Only where updates really replace the installed software: as root,
+            # through the releases symlink. Anywhere else there is nothing to check.
+            update_problems=(
+                update_problems
+                if hasattr(os, "geteuid") and os.geteuid() == 0
+                and Path(__file__).resolve().is_relative_to(ENCLOSURE_ROOT)
+                else None
+            ),
         )
 
     # --- Boot -------------------------------------------------------------
 
-    def start(self) -> None:
+    def start(self, wait_for_network: bool = True) -> None:
+        """Bring everything up.
+
+        ``wait_for_network`` is for callers that want to look at the outcome.
+        The real service does not wait: associating with a router can take most
+        of a minute, and until this returned there was no setup page to open,
+        nothing answering on an Ethernet cable, and an installer that concluded
+        the whole thing had failed.
+        """
+
         self._note("Easy-Connect {} starting".format(self.version))
 
         # 1. Networking first. Everything else can be reported once the
         #    enclosure is reachable; none of it can be reported if it is not.
-        try:
-            result = self.provisioner.recover_after_boot()
-            self._note(result.message)
-        except Exception as exc:
-            self._note("Network recovery failed: {}".format(exc))
+        if wait_for_network:
+            self._recover_network()
+        else:
+            self._network_thread = threading.Thread(target=self._recover_network, daemon=True)
+            self._network_thread.start()
 
         # 2. The relay, before PiTrac is pointed at it, so nothing PiTrac sends
         #    arrives at a closed port.
@@ -207,14 +245,9 @@ class PiService:
         except OSError as exc:
             self._note("Shot relay could not start: {}".format(exc))
 
-        # 3. Point PiTrac at the relay. Idempotent, so this is a no-op after
-        #    the first boot.
-        try:
-            changed = self.pitrac.point_at_relay(self.relay.ports)
-            if changed:
-                self._note("Pointed PiTrac at Easy-Connect ({} settings)".format(len(changed)))
-        except OSError as exc:
-            self._note("Could not update PiTrac settings: {}".format(exc))
+        # 3. Have PiTrac send its shots to the relay. PiTrac is usually still
+        #    starting at this point, so the running loop tries again.
+        self._ensure_relay_target()
 
         if self.manage_hostname:
             self._apply_hostname()
@@ -236,11 +269,41 @@ class PiService:
         self._stop.clear()
         self._poller = threading.Thread(target=self._poll_loop, daemon=True)
         self._poller.start()
+        self._network_watcher = threading.Thread(target=self._network_loop, daemon=True)
+        self._network_watcher.start()
+
+    def _recover_network(self) -> None:
+        try:
+            result = self.provisioner.recover_after_boot()
+            self._note(result.message)
+        except Exception as exc:
+            self._note("Network recovery failed: {}".format(exc))
+
+    @property
+    def _finding_a_network(self) -> bool:
+        thread = self._network_thread
+        return thread is not None and thread.is_alive()
+
+    #: How long after the setup page was last used somebody may still be at it.
+    SETUP_IN_USE_SECONDS = 300.0
+
+    def note_setup_used(self) -> None:
+        """The setup page was used, or the app asked for something on it."""
+
+        self._setup_used_at = time.monotonic()
+
+    def _hotspot_in_use(self) -> bool:
+        if self.link_server.connected:
+            return True
+        used = self._setup_used_at
+        return used is not None and time.monotonic() - used < self.SETUP_IN_USE_SECONDS
 
     def stop(self) -> None:
         self._stop.set()
-        if self._poller is not None:
-            self._poller.join(timeout=3)
+        self._refresh_wanted.set()  # wake the poll loop so it sees the stop
+        for thread in (self._poller, self._network_watcher):
+            if thread is not None:
+                thread.join(timeout=3)
         for closer in (self.discovery.stop, self.link_server.stop, self.relay.stop):
             try:
                 closer()
@@ -331,33 +394,92 @@ class PiService:
 
     # --- The running loop -------------------------------------------------
 
+    def _network_loop(self) -> None:
+        """Apart from the other loop, because moving between networks takes a
+        radio as long as it takes, and shots are not going to wait for it."""
+
+        while not self._stop.is_set():
+            try:
+                moved = self.provisioner.poll()
+                if moved is not None:
+                    self._note(moved.message)
+                    self.refresh()
+            except Exception as exc:
+                self._note("Looking after the network failed: {}".format(exc))
+            self._stop.wait(POLL_SECONDS)
+
     def _poll_loop(self) -> None:
         last_refresh = 0.0
         while not self._stop.is_set():
-            try:
-                rolled_back = self.provisioner.poll()
-                if rolled_back is not None:
-                    self._note(rolled_back.message)
-            except Exception:
-                pass
             try:
                 # A Companion that is connected but wedged would otherwise leave
                 # PiTrac waiting on a reply that never comes.
                 self.relay.sweep()
             except Exception:
                 pass
-            if time.monotonic() - last_refresh > POLL_SECONDS * 2:
+            wanted = self._refresh_wanted.is_set()
+            if wanted or time.monotonic() - last_refresh > POLL_SECONDS * 2:
+                self._refresh_wanted.clear()
                 last_refresh = time.monotonic()
                 try:
+                    self._ensure_relay_target()
                     self.refresh()
                 except Exception:
                     pass
-            self._stop.wait(POLL_SECONDS)
+            # Woken early by request_refresh, so an attached computer hears
+            # about a change at once rather than at the next poll.
+            self._refresh_wanted.wait(POLL_SECONDS)
+            if self._stop.is_set():
+                break
+
+    def _ensure_relay_target(self) -> None:
+        """Check PiTrac's simulators once each time PiTrac comes up.
+
+        Once, rather than continuously, so that what the owner changes in
+        PiTrac's dashboard stays changed. Again after PiTrac has been away,
+        because that is when it may have been updated or reinstalled.
+        """
+
+        if not self.relay.listening:
+            return
+        snapshot = self.pitrac.snapshot()
+        if not snapshot.readable:
+            self._relay_target_checked = False
+            return
+        if self._relay_target_checked:
+            return
+        try:
+            for change in self.pitrac.ensure_relay_target(self.relay.ports):
+                self._note(change)
+        except PitracUnreachable:
+            return
+        except PitracApiError as exc:
+            # Refused is not going to change by asking every few seconds.
+            self._note("Could not add Easy-Connect to PiTrac's simulators: {}".format(exc))
+        self._relay_target_checked = True
+
+    def request_refresh(self) -> None:
+        """Ask for a refresh soon, without running one on this thread.
+
+        For the link's reader thread above all: a self-test takes seconds, and
+        running one there held up shot results and pings behind it.
+        """
+
+        self._refresh_wanted.set()
 
     def refresh(self) -> State:
+        # One at a time. Several threads asked at once, and each ran the whole
+        # self-test -- camera detection and all -- side by side.
+        with self._refresh_lock:
+            return self._refresh()
+
+    def _refresh(self) -> State:
         report = self.selftest.run()
         network = self.provisioner.status()
         state = state_for(report, network, self.link_server.connected)
+        if state is State.SETUP_REQUIRED and self._finding_a_network:
+            # Not "could not join" yet. Still trying.
+            state = State.STARTING
         with self._lock:
             if self.shutting_down:
                 state = State.SHUTTING_DOWN
@@ -442,16 +564,20 @@ class PiService:
         # A Companion arriving on a network the enclosure just moved to is
         # proof the move worked. This is what closes the confirmation window.
         if self.provisioner.awaiting_confirmation:
-            self.provisioner.confirm()
-            self._note("The new network was confirmed by {}".format(session.computer_name))
-        self.refresh()
+            try:
+                self.provisioner.confirm(via=session.local_address)
+                self._note("The new network was confirmed by {}".format(session.computer_name))
+            except EasyConnectError as exc:
+                # It got here some other way. The window stays open.
+                self._note("Not confirmed yet: {}".format(exc.detail))
+        self.request_refresh()
 
     def _on_companion_detach(self, session: CompanionSession) -> None:
         self.relay.detach_companion()
         with self._lock:
             self._simulator_status = None
         self._note("{} disconnected".format(session.computer_name or "The computer"))
-        self.refresh()
+        self.request_refresh()
 
     def _on_companion_frame(self, session: CompanionSession, frame: Dict[str, Any]) -> None:
         kind = frame.get("type")
@@ -460,34 +586,52 @@ class PiService:
         elif kind == "shotResult":
             self.relay.handle_shot_result(frame)
         elif kind == "simulatorStatus":
+            reported = dict(frame.get("status") or {})
             with self._lock:
-                self._simulator_status = dict(frame.get("status") or {})
-            self.refresh()
+                news = reported != self._simulator_status
+                self._simulator_status = reported
+            # Only for news. A refresh pushes a status back, and earlier desktop
+            # releases answer every push with another of these.
+            if news:
+                self.request_refresh()
         elif kind == "command":
-            self._run_command(session, frame)
+            if str(frame.get("command", "")) in SLOW_COMMANDS:
+                # Away from the thread that reads this session. Joining a
+                # network can take a minute, and a session that answers nothing
+                # for that long is taken to be gone.
+                threading.Thread(
+                    target=self._run_command, args=(session, frame), daemon=True
+                ).start()
+            else:
+                self._run_command(session, frame)
 
     def _run_command(self, session: CompanionSession, frame: Dict[str, Any]) -> None:
         request_id = frame.get("id")
         name = str(frame.get("command", ""))
         arguments = frame.get("arguments") or {}
         try:
-            data = self.command(name, arguments)
-            session.send(link.command_result(request_id, True, data))
+            if name == "confirmNetwork":
+                arguments = dict(arguments, via=session.local_address)
+            answer = link.command_result(request_id, True, self.command(name, arguments))
         except EasyConnectError as exc:
-            session.send(link.command_result(request_id, False, error_info=exc.as_dict()))
+            answer = link.command_result(request_id, False, error_info=exc.as_dict())
         except Exception as exc:
-            session.send(
-                link.command_result(
-                    request_id,
-                    False,
-                    error_info={
-                        "code": LINK_LOST.code,
-                        "failed": str(exc),
-                        "nextStep": "Try again. If it repeats, restart PiTrac.",
-                        "stillSafe": "Nothing on the enclosure was changed.",
-                    },
-                )
+            answer = link.command_result(
+                request_id,
+                False,
+                error_info={
+                    "code": LINK_LOST.code,
+                    "failed": str(exc),
+                    "nextStep": "Try again. If it repeats, restart PiTrac.",
+                    "stillSafe": "Nothing on the enclosure was changed.",
+                },
             )
+        try:
+            session.send(answer)
+        except Exception:
+            # Changing network takes away the connection the answer would have
+            # gone over. The computer finds out by reconnecting.
+            pass
 
     # --- Commands ---------------------------------------------------------
 
@@ -507,10 +651,8 @@ class PiService:
             },
             "setCountry": lambda a: self._set_country(a),
             "joinNetwork": lambda a: self._join(a),
-            "confirmNetwork": lambda a: self.provisioner.confirm().as_dict(),
-            "setDirectMode": lambda a: self.provisioner.set_direct_mode(
-                bool(a.get("enabled"))
-            ).as_dict(),
+            "confirmNetwork": lambda a: self.provisioner.confirm(str(a.get("via", ""))).as_dict(),
+            "setDirectMode": lambda a: self._set_direct_mode(a),
             "selectSimulator": lambda a: self._select_simulator(a),
             "rename": lambda a: self._rename(a),
             "trustedComputers": lambda a: {"computers": self.pairings.trusted_computers()},
@@ -531,6 +673,7 @@ class PiService:
             "installModels": lambda a: self._install_models(a),
             "prepareForNewOwner": lambda a: self._prepare_for_new_owner(a),
             "restartPitrac": lambda a: self._restart_pitrac(),
+            "ballCheckResult": lambda a: self.pitrac.ball_check_result(),
             "reboot": lambda a: self._reboot(),
             "shutdown": lambda a: self._shutdown(),
             "ownerCard": lambda a: {"text": self.identity.owner_card()},
@@ -547,7 +690,13 @@ class PiService:
 
     def _set_country(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         self.provisioner.set_country(str(arguments.get("country", "")))
+        self.refresh()
         return {"country": self.provisioner.country()}
+
+    def _set_direct_mode(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        result = self.provisioner.set_direct_mode(bool(arguments.get("enabled")))
+        self.refresh()
+        return result.as_dict()
 
     def _join(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         result = self.provisioner.join(
@@ -688,6 +837,7 @@ class PiService:
             identity=bool(arguments.get("identity", False)),
             pairings=bool(arguments.get("pairings", False)),
             confirm_different_device=bool(arguments.get("confirmDifferentDevice", False)),
+            confirm_same_board=bool(arguments.get("confirmSameBoard", False)),
         )
         # A restore can change the enclosure's name, identity, and the settings
         # PiTrac reads, so everything downstream is rebuilt from disk.
@@ -813,12 +963,17 @@ class PiService:
         anyway, so the caller is told the files are in place either way.
         """
 
-        self.backend.restart_service("pitrac-easy-connect")
+        # Queued, not waited for: see NmcliBackend.restart_service.
+        self.backend.restart_service("pitrac-easy-connect", wait=False)
 
     def _restart_pitrac(self) -> Dict[str, Any]:
         from .pitrac import PITRAC_WEB_SERVICE
 
         self.backend.restart_service(PITRAC_WEB_SERVICE)
+        # A restart may be somebody following the advice to get a deleted
+        # simulator entry back, so check for it again when PiTrac returns.
+        self._relay_target_checked = False
+        self.pitrac.invalidate()
         self.refresh()
         return {"restarted": PITRAC_WEB_SERVICE}
 
@@ -906,25 +1061,115 @@ def _can_run(package: "Path") -> bool:
         "assert p.__version__;"
         "print('ok')"
     ).format(str(package.parent))
+    _can_run.last_failure = ""
+
+    def refuse(why: str) -> bool:
+        # Kept for the updater to quote, and logged: a refusal that says only
+        # "would not start" cost an afternoon on a real enclosure, where the
+        # copy started fine and the check was the thing that could not run.
+        _can_run.last_failure = why
+        print("Update check refused: " + why, file=sys.stderr)
+        return False
+
     sandbox = _unprivileged()
     if sandbox is None:
         # Refusing the update is the safe answer. Running freshly downloaded
         # code as root to decide whether it is safe to install is not.
-        print(
-            "Refusing to check the downloaded update: this Pi has no unprivileged "
-            "account to run it as, and the check must not run as root.",
-            file=sys.stderr,
+        return refuse(
+            "this Pi has no unprivileged account to run it as, and the check must not run as root"
         )
-        return False
     try:
         done = subprocess.run(
             [sys.executable, "-c", probe],
             capture_output=True, text=True, timeout=60,
             **sandbox
         )
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return done.returncode == 0 and "ok" in done.stdout
+    except PermissionError as exc:
+        return refuse(
+            "this service is not allowed to switch to the 'nobody' account ({}); its systemd "
+            "unit probably still says User=root".format(exc)
+        )
+    except subprocess.TimeoutExpired:
+        return refuse("the new version took longer than a minute to load")
+    except (OSError, subprocess.SubprocessError) as exc:
+        return refuse("the check could not be started ({})".format(exc))
+    if done.returncode == 0 and "ok" in done.stdout:
+        return True
+    lines = [line for line in (done.stderr or "").strip().splitlines() if line.strip()]
+    return refuse("the new version failed to load: {}".format(
+        lines[-1] if lines else "exit status {}".format(done.returncode)
+    ))
+
+
+_can_run.last_failure = ""
+
+
+#: CAP_SETUID, which running the downloaded copy as "nobody" needs.
+_CAP_SETUID = 7
+
+
+def update_problems(link: Path = None) -> List[str]:
+    """What would stop an update being installed here, in words a person can act on."""
+
+    link = Path(link or ENCLOSURE_LINK_PATH)
+    problems: List[str] = []
+    try:
+        status = Path("/proc/self/status").read_text()
+        found = re.search(r"^CapEff:\s*([0-9a-fA-F]+)", status, re.MULTILINE)
+        if found and not int(found.group(1), 16) & (1 << _CAP_SETUID):
+            problems.append(
+                "This service is not allowed to switch to the 'nobody' account, which every "
+                "update needs to check the new version. Remove User=root from "
+                "/etc/systemd/system/pitrac-easy-connect.service and restart it."
+            )
+    except OSError:
+        pass
+    if not link.is_symlink():
+        problems.append(
+            "{} does not exist, so this enclosure was installed with an older layout. "
+            "Reinstall it once with packaging/pi/install.sh.".format(link)
+        )
+    elif not os.access(str(link.parent), os.W_OK):
+        problems.append(
+            "{} is read-only to this service, so a new version cannot be switched in.".format(
+                link.parent
+            )
+        )
+    return problems
+
+
+#: CAP_SETUID, which running the downloaded copy as "nobody" needs.
+_CAP_SETUID = 7
+
+
+def update_problems(link: Path = None) -> List[str]:
+    """What would stop an update being installed here, in words a person can act on."""
+
+    link = Path(link or ENCLOSURE_LINK_PATH)
+    problems: List[str] = []
+    try:
+        status = Path("/proc/self/status").read_text()
+        found = re.search(r"^CapEff:\s*([0-9a-fA-F]+)", status, re.MULTILINE)
+        if found and not int(found.group(1), 16) & (1 << _CAP_SETUID):
+            problems.append(
+                "This service is not allowed to switch to the 'nobody' account, which every "
+                "update needs to check the new version. Remove User=root from "
+                "/etc/systemd/system/pitrac-easy-connect.service and restart it."
+            )
+    except OSError:
+        pass
+    if not link.is_symlink():
+        problems.append(
+            "{} does not exist, so this enclosure was installed with an older layout. "
+            "Reinstall it once with packaging/pi/install.sh.".format(link)
+        )
+    elif not os.access(str(link.parent), os.W_OK):
+        problems.append(
+            "{} is read-only to this service, so a new version cannot be switched in.".format(
+                link.parent
+            )
+        )
+    return problems
 
 
 #: Accounts the probe may be dropped to, most preferred first. Named

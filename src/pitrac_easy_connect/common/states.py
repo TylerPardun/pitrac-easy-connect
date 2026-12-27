@@ -66,9 +66,9 @@ _DETAILS = {
     State.STARTING: "PiTrac is checking its hardware and services. This takes about a minute.",
     State.SETUP_REQUIRED: "PiTrac could not join a saved network. Connect to the PiTrac setup signal to choose one.",
     State.CONNECTING: "PiTrac is trying a network, pairing, or simulator connection. It will report a result shortly.",
-    State.CONNECTED: "PiTrac and this computer can talk to each other. The simulator path has not been checked yet.",
+    State.CONNECTED: "PiTrac and this computer can talk to each other. A test shot has not been tried yet.",
     State.SIMULATOR_ACTION_REQUIRED: "PiTrac is healthy, but your golf simulator needs a specific change before play.",
-    State.READY_TO_PLAY: "Everything from the cameras to your simulator has been checked. Go hit a ball.",
+    State.READY_TO_PLAY: "Everything a shot passes through has been checked. Go hit a ball.",
     State.UPDATING: "An update is being installed. Leave the power connected until this finishes.",
     State.RECOVERY_REQUIRED: "PiTrac could not fix a problem on its own and needs you to choose a recovery action.",
     State.SHUTTING_DOWN: "Settings have been saved. Wait for the safe-to-unplug message before removing power.",
@@ -76,7 +76,7 @@ _DETAILS = {
     State.PAIRING_REVOKED: "The owner removed this computer's access. Ask them to open Pair another computer.",
     State.SAVED_PI_RESET: "A different PiTrac now answers at this computer's saved address. Remove the old "
     "pairing, then pair with the PiTrac that's here now.",
-    State.ANOTHER_COMPUTER_CONNECTED: "Only one computer can be connected at a time. Close Easy-Connect on "
-    "the other computer, or remove it from the trusted list.",
+    State.ANOTHER_COMPUTER_CONNECTED: "PiTrac talks to one computer at a time and remembers the others. "
+    "Press Connect here to move it to this computer.",
     State.RATE_LIMITED: "Too many connection attempts were refused. Wait, then try again.",
 }

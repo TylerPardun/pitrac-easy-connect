@@ -596,18 +596,37 @@ def _preflight_parent(parent: Path, transaction_id: str) -> None:
         raise SelfUpdateError("the application folder is not safely writable: {}".format(exc))
 
 
+#: Windows will only flush a file opened for writing. Elsewhere reading is
+#: enough, and asks for less.
+_FLUSHABLE = os.O_RDWR if os.name == "nt" else os.O_RDONLY
+
+
+def _fsync_file(path: Path) -> None:
+    """Put a file's contents on the disk, if that can be done.
+
+    It is closed whatever happens. Windows will not rename or delete a folder
+    while anything in it is open, so one left behind here stops the update.
+    """
+
+    try:
+        descriptor = os.open(str(path), _FLUSHABLE)
+    except OSError:
+        return
+    try:
+        os.fsync(descriptor)
+    except OSError:
+        pass
+    finally:
+        os.close(descriptor)
+
+
 def _fsync_tree(root: Path) -> None:
     for parent, _dirs, files in os.walk(root, followlinks=False):
         for name in files:
             path = Path(parent) / name
             if path.is_symlink():
                 continue
-            try:
-                descriptor = os.open(str(path), os.O_RDONLY)
-                os.fsync(descriptor)
-                os.close(descriptor)
-            except OSError:
-                pass
+            _fsync_file(path)
         _fsync_dir(Path(parent))
 
 
@@ -694,7 +713,11 @@ def prepare_transaction(*, archive_path: Path, staged: InstalledApp, install_roo
         "previousInstallPath": str(_resolved(previous)), "brokenInstallPath": str(_resolved(broken)),
         "resultFilePath": str(_resolved(tx_root / "result.json")),
         "restartAcknowledgementPath": str(_resolved(tx_root / "restart-ack.json")),
-        "helperPath": str(_resolved(independent)), "restartToken": secrets.token_urlsafe(32),
+        "helperPath": str(_resolved(independent)),
+        # Hex, because it goes on a command line: one in 64 of the URL-safe
+        # kind starts with a dash, was read as an option, and that update
+        # failed and was undone.
+        "restartToken": secrets.token_hex(32),
         "relaunchArguments": [str(value) for value in (relaunch_arguments or [])],
         "phase": "prepared", "createdAt": time.time(), "updatedAt": time.time(),
     }
@@ -752,10 +775,16 @@ def load_journal(path: Path) -> Dict[str, Any]:
     if journal["expectedReleaseTag"] != "v" + str(journal["targetVersion"]):
         raise SelfUpdateError("the journal tag and target do not match")
     relaunch = journal["relaunchArguments"]
-    valued_flags = {"--port", "--gspro-port", "--e6-port", "--simulator-host",
+    # Every option the app passes when it relaunches itself (see
+    # companion/app.py). --ogs-port was added with OpenGolfSim and not here,
+    # so every 0.10.x before 0.10.5 refused to install any update at all.
+    valued_flags = {"--port", "--gspro-port", "--ogs-port", "--e6-port", "--simulator-host",
                     "--discovery-port", "--config", "--computer-name"}
     boolean_flags = {"--headless", "--smoke-test"}
-    valid_relaunch = isinstance(relaunch, list) and len(relaunch) <= 15
+    # Every option at most once. A fixed 15 was the most before --ogs-port,
+    # and with it a relaunch carrying --config and --computer-name is 16.
+    longest = 2 * len(valued_flags) + len(boolean_flags)
+    valid_relaunch = isinstance(relaunch, list) and len(relaunch) <= longest
     index = 0
     while valid_relaunch and index < len(relaunch):
         flag = relaunch[index]
@@ -961,16 +990,9 @@ def _replace_transaction_path(source: Path, destination: Path, *, timeout: float
     being occupied is already treated as a hard error above rather than
     something a replace-existing rename should paper over.
 
-    The retry window exists for a real but rare Windows failure mode:
-    direct testing on real Windows hardware (not just CI) confirms that a
-    directory rename can occasionally raise ``PermissionError: [WinError 5]
-    Access is denied`` under heavy concurrent filesystem load, at roughly
-    1-in-several-thousand attempts, with no indication of a sustained lock
-    -- a retry shortly after is expected to succeed. Windows Defender's
-    real-time scan was one suspect and was ruled out: excluding pytest's
-    temp directory from it in CI changed nothing. This retry loop is
-    defensive for that rare, genuine, transient condition; it is not a
-    workaround for a specific known cause, which remains unidentified.
+    The retry is for something else having a file open for a moment, such as a
+    virus scanner, or an application that has not quite finished closing.
+    Anything that stays open for the whole of it is a fault, and is reported.
     """
 
     deadline = time.monotonic() + timeout

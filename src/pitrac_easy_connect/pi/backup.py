@@ -23,25 +23,37 @@ enclosure, and the printed owner card keeps working.
 accepting it would give a plausible-looking but incorrect ball flight, which is
 worse than refusing. So calibration coming from a different device ID needs an
 explicit acknowledgement.
+
+**Strobe settings belong to one circuit board.** They set how hard the strobe is
+driven, and which board PiTrac believes it is driving, so values from another are
+a risk to the hardware rather than just wrong numbers. They are restored only to
+the Raspberry Pi they were read from, and only when its owner says the board
+attached to it has not been changed. Otherwise this enclosure keeps its own, and
+if it has none PiTrac asks for the strobe to be calibrated.
+
+The enclosure's identity is no evidence of that. Restoring identity copies it, so
+afterwards two machines have the same one. The Pi's serial number does not copy.
 """
 
+import copy
 import json
 import time
 from dataclasses import dataclass, field
 from hashlib import sha256
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Callable, Dict, List, Optional
 
 from .. import __version__
 from ..common import jsontext
 from ..common.configstore import ConfigStore, atomic_write_bytes
-from .pitrac import SIMULATOR_KEYS
+from .pitrac_api import PitracApiError
 from ..common.errors import (
     BACKUP_ROLLBACK_FAILED,
     CFG_BACKUP_INVALID,
     CFG_BACKUP_WRONG_DEVICE,
+    CFG_CALIBRATION_REFUSED,
+    CFG_PITRAC_NEEDED,
     CFG_SCHEMA_NEWER,
-    CFG_WRITE_FAILED,
     EasyConnectError,
 )
 
@@ -62,6 +74,15 @@ SECTION_LABELS = {
     SECTION_IDENTITY: "Enclosure identity and setup Wi-Fi password",
     SECTION_PAIRINGS: "Paired computers",
 }
+#: How this enclosure's own strobe board is driven. The whole section, in the
+#: settings as well as the calibration: which version the board is lives in the
+#: settings, and telling PiTrac it is an older one turns its safety check off.
+STROBE_SECTION = "gs_config.strobing"
+
+#: Where PiTrac has kept its simulator destinations. Wiring, not a preference:
+#: a backup must never redirect where this enclosure's shots go.
+SIMULATOR_SETTINGS = ("gs_config.golf_simulator_interfaces", "simulators")
+
 SECRET_SECTIONS = {SECTION_IDENTITY, SECTION_PAIRINGS}
 
 
@@ -85,6 +106,14 @@ class BackupInfo:
     sections: List[str]
     same_device: bool
     contains_secrets: bool
+    #: Whether it was made on this very Raspberry Pi. ``None`` when either side
+    #: cannot say.
+    same_hardware: Optional[bool] = None
+    has_strobe: bool = False
+
+    @property
+    def can_restore_strobe(self) -> bool:
+        return self.has_strobe and self.same_hardware is True
 
     @property
     def created_text(self) -> str:
@@ -102,6 +131,8 @@ class BackupInfo:
             "sectionLabels": [SECTION_LABELS.get(s, s) for s in self.sections],
             "sameDevice": self.same_device,
             "containsSecrets": self.contains_secrets,
+            "sameHardware": self.same_hardware,
+            "canRestoreStrobe": self.can_restore_strobe,
         }
 
 
@@ -111,6 +142,8 @@ class RestoreResult:
     skipped: List[str] = field(default_factory=list)
     pre_restore_backup: str = ""
     needs_restart: bool = False
+    #: Whether the strobe settings came from the backup, or were kept.
+    strobe_restored: bool = False
 
     def as_dict(self) -> Dict[str, Any]:
         return {
@@ -118,6 +151,7 @@ class RestoreResult:
             "skipped": [SECTION_LABELS.get(s, s) for s in self.skipped],
             "preRestoreBackup": self.pre_restore_backup,
             "needsRestart": self.needs_restart,
+            "strobeRestored": self.strobe_restored,
         }
 
 
@@ -130,7 +164,9 @@ class BackupManager:
         pairings,
         backup_dir: Path,
         version: str = __version__,
+        board_serial: Callable[[], str] = lambda: "",
     ):
+        self.board_serial = board_serial
         self.identity_store = identity_store
         self.settings = settings
         self.pitrac = pitrac
@@ -150,8 +186,24 @@ class BackupManager:
         pairing secrets has to be looked after like the owner card itself.
         """
 
+        return self._document(self._pitrac_export(), include_identity, include_pairings)
+
+    def _pitrac_export(self) -> Dict[str, Any]:
+        """PiTrac's calibration and settings, or a refusal.
+
+        A backup that silently left calibration out would look complete until
+        the day it was needed.
+        """
+
+        try:
+            return self.pitrac.export()
+        except PitracApiError as exc:
+            raise EasyConnectError(CFG_PITRAC_NEEDED, str(exc)) from exc
+
+    def _document(
+        self, exported: Dict[str, Any], include_identity: bool, include_pairings: bool
+    ) -> Dict[str, Any]:
         identity = self.identity_store.identity
-        pitrac_settings, readable = self.pitrac.read_settings()
 
         sections: List[str] = []
         payload: Dict[str, Any] = {
@@ -161,10 +213,11 @@ class BackupManager:
                 "deviceId": identity.device_id,
                 "displayName": identity.display_name,
                 "hardwareProfile": identity.hardware_profile,
+                "hardwareSerial": self.board_serial(),
             },
         }
 
-        calibration = self.pitrac.read_calibration()
+        calibration = exported.get("calibration_data") or {}
         if calibration:
             payload[SECTION_CALIBRATION] = calibration
             sections.append(SECTION_CALIBRATION)
@@ -173,7 +226,7 @@ class BackupManager:
             "settings": self.settings.all(),
             "displayName": identity.display_name,
             "hardwareProfile": identity.hardware_profile,
-            "pitracSettings": pitrac_settings if readable else {},
+            "pitracSettings": exported.get("user_settings") or {},
         }
         sections.append(SECTION_PREFERENCES)
 
@@ -199,7 +252,7 @@ class BackupManager:
         }
 
     def create_bytes(self, **kwargs: Any) -> bytes:
-        return (json.dumps(self.create(**kwargs), indent=2, sort_keys=True) + "\n").encode("utf-8")
+        return _file_bytes(self.create(**kwargs))
 
     def suggested_filename(self) -> str:
         identity = self.identity_store.identity
@@ -216,6 +269,7 @@ class BackupManager:
         payload = document["payload"]
         device = payload.get("device") or {}
         sections = [s for s in payload.get("sections", []) if s in SECTION_LABELS]
+        theirs, ours = str(device.get("hardwareSerial") or ""), self.board_serial()
         return BackupInfo(
             device_id=str(device.get("deviceId", "")),
             display_name=str(device.get("displayName", "PiTrac")),
@@ -225,6 +279,12 @@ class BackupManager:
             sections=sections,
             same_device=str(device.get("deviceId", "")) == self.identity_store.identity.device_id,
             contains_secrets=bool(set(sections) & SECRET_SECTIONS),
+            same_hardware=(theirs == ours) if theirs and ours else None,
+            has_strobe=bool(
+                _dig(payload.get(SECTION_CALIBRATION) or {}, STROBE_SECTION)
+                or _dig((payload.get(SECTION_PREFERENCES) or {}).get("pitracSettings") or {},
+                        STROBE_SECTION)
+            ),
         )
 
     def _parse(self, data: Any) -> Dict[str, Any]:
@@ -279,6 +339,7 @@ class BackupManager:
         identity: bool = False,
         pairings: bool = False,
         confirm_different_device: bool = False,
+        confirm_same_board: bool = False,
     ) -> RestoreResult:
         document = self._parse(data)
         payload = document["payload"]
@@ -289,7 +350,12 @@ class BackupManager:
         # Restoring identity makes this enclosure become the one in the backup,
         # so the calibration is no longer from "a different enclosure".
         becoming_same_device = identity and SECTION_IDENTITY in available
-        if wants_calibration and not info.same_device and not becoming_same_device:
+        # Unless the hardware says otherwise. Two enclosures given the same
+        # identity are still two pairs of cameras.
+        elsewhere = info.same_hardware is False or (
+            not info.same_device and not becoming_same_device
+        )
+        if wants_calibration and elsewhere:
             if not confirm_different_device:
                 raise EasyConnectError(
                     CFG_BACKUP_WRONG_DEVICE,
@@ -305,48 +371,53 @@ class BackupManager:
         # and then raised, leaving the enclosure half restored.
         self._check_sections(payload, available, identity, pairings)
 
+        # Read before anything is changed, so that a PiTrac that cannot be
+        # reached stops the restore here. Nothing that PiTrac holds is touched
+        # when neither of its sections was asked for, so then it may be down.
+        needs_pitrac = wants_calibration or (
+            preferences and SECTION_PREFERENCES in available
+        )
+        exported: Dict[str, Any] = {}
+        try:
+            exported = self._pitrac_export()
+        except EasyConnectError:
+            if needs_pitrac:
+                raise
+
         # Always take a snapshot first, so a restore can itself be undone.
-        snapshot = self._snapshot()
+        snapshot = self._snapshot(exported)
         result = RestoreResult(pre_restore_backup=snapshot)
+        same_board = confirm_same_board and info.can_restore_strobe
 
         # What each thing being changed looked like beforehand, so a failure
         # can be undone directly. Replaying a restore from the snapshot would
         # go back through the code that just failed.
-        undo = self._remember(wants_calibration, preferences, identity, pairings)
+        undo = self._remember(exported, wants_calibration, preferences, identity, pairings)
         try:
             return self._apply(payload, available, result, wants_calibration,
-                               calibration, preferences, identity, pairings)
+                               calibration, preferences, identity, pairings,
+                               exported, same_board)
         except Exception:
             self._put_back(undo)
             raise
 
-    def _remember(self, calibration: bool, preferences: bool,
+    def _remember(self, exported: Dict[str, Any], calibration: bool, preferences: bool,
                   identity: bool, pairings: bool) -> Dict[str, Any]:
         state: Dict[str, Any] = {}
         if calibration:
-            try:
-                state["calibration"] = self.pitrac.calibration_path.read_bytes()
-            except OSError:
-                state["calibration"] = None
+            state["calibration"] = exported.get("calibration_data") or {}
         if preferences:
             state["settings"] = dict(self.settings.all())
             state["displayName"] = self.identity_store.identity.display_name
-            # PiTrac's own settings file is written by the same step. Leaving
-            # it out meant a rollback put Easy-Connect's preferences back and
-            # left PiTrac changed.
-            try:
-                state["pitracSettings"] = self.pitrac.settings_path.read_bytes()
-            except OSError:
-                state["pitracSettings"] = None
+            # PiTrac's own settings are written by the same step. Leaving them
+            # out meant a rollback put Easy-Connect's preferences back and left
+            # PiTrac changed.
+            state["pitracSettings"] = exported.get("user_settings") or {}
         if identity:
             state["identity"] = self.identity_store.identity.as_dict(include_secrets=True)
         if pairings:
             state["pairings"] = self.pairings.export()
         return state
-
-    def _write_raw(self, path: Path, payload: bytes) -> None:
-        atomic_write_bytes(path, payload)
-        self.pitrac.restore_owner_of(path)
 
     def _put_back(self, state: Dict[str, Any]) -> None:
         """Undo whatever a failed restore had already written.
@@ -360,14 +431,11 @@ class BackupManager:
 
         if "calibration" in state:
             try:
-                if state["calibration"] is None:
-                    self.pitrac.calibration_path.unlink(missing_ok=True)
-                else:
-                    # _write_raw, not a bare atomic write: rolling back must
-                    # leave the file owned by PiTrac, exactly as restoring it
-                    # would. Written as root, PiTrac could no longer save it.
-                    self._write_raw(self.pitrac.calibration_path, state["calibration"])
-            except OSError as exc:
+                refused = self.pitrac.import_(calibration_data=state["calibration"])
+                if refused:
+                    failures.append("calibration: PiTrac refused {}".format(
+                        ", ".join(sorted(refused))))
+            except PitracApiError as exc:
                 failures.append("calibration: {}".format(exc))
         if "settings" in state:
             try:
@@ -376,11 +444,8 @@ class BackupManager:
                 failures.append("preferences: {}".format(exc))
         if "pitracSettings" in state:
             try:
-                if state["pitracSettings"] is None:
-                    self.pitrac.settings_path.unlink(missing_ok=True)
-                else:
-                    self._write_raw(self.pitrac.settings_path, state["pitracSettings"])
-            except Exception as exc:
+                self.pitrac.import_(user_settings=state["pitracSettings"])
+            except PitracApiError as exc:
                 failures.append("PiTrac settings: {}".format(exc))
         if "identity" in state:
             try:
@@ -403,16 +468,18 @@ class BackupManager:
             )
 
     def _apply(self, payload, available, result, wants_calibration,
-               calibration, preferences, identity, pairings) -> RestoreResult:
+               calibration, preferences, identity, pairings,
+               exported, same_board) -> RestoreResult:
         if wants_calibration:
-            self._write_json(self.pitrac.calibration_path, payload[SECTION_CALIBRATION])
+            self._restore_calibration(payload[SECTION_CALIBRATION], exported, same_board)
+            result.strobe_restored = same_board
             result.restored.append(SECTION_CALIBRATION)
             result.needs_restart = True
         elif calibration:
             result.skipped.append(SECTION_CALIBRATION)
 
         if preferences and SECTION_PREFERENCES in available:
-            self._restore_preferences(payload[SECTION_PREFERENCES])
+            self._restore_preferences(payload[SECTION_PREFERENCES], exported, same_board)
             result.restored.append(SECTION_PREFERENCES)
             result.needs_restart = True
         elif preferences:
@@ -448,7 +515,28 @@ class BackupManager:
         if pairings and SECTION_PAIRINGS in available:
             self.pairings.validate(payload[SECTION_PAIRINGS])
 
-    def _restore_preferences(self, section: Dict[str, Any]) -> None:
+    def _restore_calibration(
+        self, wanted: Any, exported: Dict[str, Any], same_board: bool
+    ) -> None:
+        if not isinstance(wanted, dict):
+            raise EasyConnectError(CFG_BACKUP_INVALID, "the calibration in the backup is not readable")
+        restored = copy.deepcopy(wanted)
+        if not same_board:
+            _keep_own(restored, exported.get("calibration_data") or {}, STROBE_SECTION)
+        try:
+            refused = self.pitrac.import_(calibration_data=restored)
+        except PitracApiError as exc:
+            raise EasyConnectError(CFG_PITRAC_NEEDED, str(exc)) from exc
+        if refused:
+            # Part of a calibration is not a calibration.
+            raise EasyConnectError(
+                CFG_CALIBRATION_REFUSED,
+                "; ".join("{}: {}".format(key, why) for key, why in sorted(refused.items())),
+            )
+
+    def _restore_preferences(
+        self, section: Dict[str, Any], exported: Dict[str, Any], same_board: bool
+    ) -> None:
         settings = section.get("settings")
         if isinstance(settings, dict):
             self.settings.replace(settings)
@@ -463,25 +551,23 @@ class BackupManager:
         pitrac_settings = section.get("pitracSettings")
         if isinstance(pitrac_settings, dict) and pitrac_settings:
             # The backup's settings win. They are what the owner asked to have
-            # back. Merging the other way round -- which is what this did --
-            # let every current value override the backup, so restoring a
-            # backup made when a camera gain was 7 onto a machine set to 8
-            # silently left it at 8 and reported success.
-            #
-            # The exception is where PiTrac has been told to send its shots.
-            # That is this installation's own wiring, not a preference, and a
-            # backup from another machine must not redirect it.
-            current, readable = self.pitrac.read_settings()
-            restored = dict(pitrac_settings)
-            if readable:
-                for keys in SIMULATOR_KEYS.values():
-                    for dotted in keys:
-                        value = _dig(current, dotted)
-                        if value is not None:
-                            _plant(restored, dotted, value)
-            self._write_json(self.pitrac.settings_path, restored)
+            # back. The exception is where PiTrac sends its shots, which is
+            # this installation's own wiring. PiTrac now keeps that apart from
+            # its settings, but still acts on the old keys if they reappear,
+            # so a backup from before that change must not bring them in.
+            restored = copy.deepcopy(pitrac_settings)
+            for dotted in SIMULATOR_SETTINGS:
+                _uproot(restored, dotted)
+            if not same_board:
+                _keep_own(restored, exported.get("user_settings") or {}, STROBE_SECTION)
+            try:
+                # Values this PiTrac no longer accepts are left out by PiTrac;
+                # for a preference that is the right outcome.
+                self.pitrac.import_(user_settings=restored)
+            except PitracApiError as exc:
+                raise EasyConnectError(CFG_PITRAC_NEEDED, str(exc)) from exc
 
-    def _snapshot(self) -> str:
+    def _snapshot(self, exported: Dict[str, Any]) -> str:
         try:
             self.backup_dir.mkdir(parents=True, exist_ok=True)
             path = self._snapshot_path()
@@ -491,7 +577,7 @@ class BackupManager:
             # be reversed.
             atomic_write_bytes(
                 path,
-                self.create_bytes(include_identity=True, include_pairings=True),
+                _file_bytes(self._document(exported, include_identity=True, include_pairings=True)),
                 mode=0o600,
             )
             self._prune_snapshots()
@@ -533,13 +619,9 @@ class BackupManager:
             except OSError:
                 continue
 
-    def _write_json(self, path: Path, value: Dict[str, Any]) -> None:
-        payload = (json.dumps(value, indent=2, sort_keys=True) + "\n").encode("utf-8")
-        try:
-            atomic_write_bytes(path, payload)
-        except OSError as exc:
-            raise EasyConnectError(CFG_WRITE_FAILED, str(exc)) from exc
-        self.pitrac.restore_owner_of(path)
+
+def _file_bytes(document: Dict[str, Any]) -> bytes:
+    return (json.dumps(document, indent=2, sort_keys=True) + "\n").encode("utf-8")
 
 
 def _dig(document: Dict[str, Any], dotted: str) -> Any:
@@ -565,3 +647,27 @@ def _plant(document: Dict[str, Any], dotted: str, value: Any) -> None:
             node[part] = nxt
         node = nxt
     node[parts[-1]] = value
+
+
+def _keep_own(restored: Dict[str, Any], mine: Dict[str, Any], dotted: str) -> None:
+    """Put this machine's value over the backup's, or remove the backup's.
+
+    PiTrac replaces a whole section at once, so simply leaving something out of
+    what is restored would erase it here rather than keep it.
+    """
+
+    _uproot(restored, dotted)
+    value = _dig(mine, dotted)
+    if value is not None:
+        _plant(restored, dotted, copy.deepcopy(value))
+
+
+def _uproot(document: Dict[str, Any], dotted: str) -> None:
+    """Remove whatever is at a dotted path, if anything is."""
+
+    *parents, last = dotted.split(".")
+    node: Any = document
+    for part in parents:
+        node = node.get(part) if isinstance(node, dict) else None
+    if isinstance(node, dict):
+        node.pop(last, None)

@@ -22,8 +22,12 @@ from . import flight
 #: bounded so a long session cannot grow without limit.
 MAX_SHOTS = 60
 
-#: Where the target greens sit, in yards.
-TARGETS = (100, 150, 200)
+#: Distances offered as one press, in yards. Any other can be dialled in.
+TARGETS = (50, 75, 100, 125, 150, 175, 200, 225)
+NEAREST_TARGET, FARTHEST_TARGET, DEFAULT_TARGET = 20, 300, 150
+
+#: How far from the flag still counts as on the green, in yards.
+GREEN_RADIUS = 11.0
 
 #: Distance markers, in yards.
 MARKERS = (50, 100, 150, 200, 250, 300)
@@ -37,14 +41,25 @@ def _finite(value: Any, default: float = 0.0) -> float:
     return number if math.isfinite(number) else default
 
 
+def _measured(value: Any) -> Optional[float]:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
 class RangeSession:
     """Shots hit since the range was last cleared."""
 
     def __init__(self, limit: int = MAX_SHOTS):
         self._lock = threading.RLock()
+        self._revision = 0
         self._limit = limit
         self._shots: List[Dict[str, Any]] = []
         self._next_id = 1
+        self._unflown: Optional[Dict[str, Any]] = None
+        self._target = DEFAULT_TARGET
         self.conditions = {
             "pressurePa": flight.STANDARD_PRESSURE_PA,
             "temperatureC": flight.STANDARD_TEMPERATURE_C,
@@ -52,6 +67,11 @@ class RangeSession:
         }
 
     # --- Conditions -------------------------------------------------------
+
+    @property
+    def revision(self) -> int:
+        with self._lock:
+            return self._revision
 
     @property
     def density(self) -> float:
@@ -71,6 +91,7 @@ class RangeSession:
         """Set the air the ball flies through. Affects every later shot."""
 
         with self._lock:
+            self._revision += 1
             if pressure_pa is not None:
                 self.conditions["pressurePa"] = max(10000.0, min(110000.0, _finite(
                     pressure_pa, flight.STANDARD_PRESSURE_PA)))
@@ -82,15 +103,37 @@ class RangeSession:
                     relative_humidity, 0.0)))
             return dict(self.conditions, density=self.density)
 
+    # --- The target -------------------------------------------------------
+
+    @property
+    def target(self) -> int:
+        with self._lock:
+            return self._target
+
+    def set_target(self, yards: Any) -> int:
+        """Where the flag stands. Shots already hit keep the one they were for."""
+
+        wanted = int(round(_finite(yards, DEFAULT_TARGET)))
+        with self._lock:
+            self._revision += 1
+            self._target = max(NEAREST_TARGET, min(FARTHEST_TARGET, wanted))
+            return self._target
+
     # --- Recording --------------------------------------------------------
 
     def record(self, ball: Dict[str, Any], club: str = "") -> Optional[Dict[str, Any]]:
         """Fly one measured shot and add it to the range.
 
         ``ball`` is the normalised shape the shot log produces. A shot the
-        model cannot fly is dropped rather than added as a flat line, because a
-        dot on the tee looks like a bug.
+        model cannot fly is not added as a flat line, because a dot on the tee
+        looks like a bug. It is remembered as the latest one instead, so that a
+        putt does not look like a swing that was missed.
         """
+
+        measured = {
+            key: _measured(ball.get(key))
+            for key in ("speed", "launch", "direction", "backSpin", "sideSpin")
+        }
 
         result = flight.simulate(
             _finite(ball.get("speed")),
@@ -101,31 +144,42 @@ class RangeSession:
             density=self.density,
         )
         if not result["points"]:
+            with self._lock:
+                self._revision += 1
+                self._unflown = {"at": time.time(), "club": club or "", "ball": measured}
             return None
 
         with self._lock:
+            self._revision += 1
             shot = {
                 "id": self._next_id,
                 "at": time.time(),
                 "club": club or "",
-                "ball": {
-                    "speed": _finite(ball.get("speed")),
-                    "launch": _finite(ball.get("launch")),
-                    "direction": _finite(ball.get("direction")),
-                    "backSpin": _finite(ball.get("backSpin")),
-                    "sideSpin": _finite(ball.get("sideSpin")),
-                },
+                # None where the launch monitor gave nothing. The flight above
+                # has to assume zero for those; the numbers shown must not
+                # claim zero was measured.
+                "ball": measured,
                 **{key: value for key, value in result.items() if key != "points"},
+                **self._against_target(result),
                 "points": result["points"],
             }
             self._next_id += 1
+            self._unflown = None
             self._shots.append(shot)
             del self._shots[: max(0, len(self._shots) - self._limit)]
             return shot
 
+    def _against_target(self, result: Dict[str, Any]) -> Dict[str, Any]:
+        """How close it finished, by the flight model's own estimate of the roll."""
+
+        away = math.hypot(result["totalYards"] - self._target, result["offlineYards"])
+        return {"target": self._target, "toPinYards": away, "onGreen": away <= GREEN_RADIUS}
+
     def clear(self) -> Dict[str, Any]:
         with self._lock:
+            self._revision += 1
             self._shots = []
+            self._unflown = None
         return self.status()
 
     # --- Reading ----------------------------------------------------------
@@ -178,10 +232,13 @@ class RangeSession:
                 for shot in shots
             ],
             "byClub": self.by_club(),
+            "target": self.target,
             "targets": list(TARGETS),
+            "greenRadius": GREEN_RADIUS,
             "markers": list(MARKERS),
             "conditions": dict(self.conditions, density=self.density),
             "count": len(shots),
+            "unflown": self._unflown,
         }
 
 
